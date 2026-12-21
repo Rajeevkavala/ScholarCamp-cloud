@@ -1,14 +1,19 @@
 import express, { type ErrorRequestHandler } from "express";
+import { isDeepStrictEqual } from "node:util";
+import { rubric as termsRubric, sourceOf } from "./coverage.ts";
+import { rubric, rules } from "./fit.ts";
+import { fitPage } from "./fit-page.ts";
+import type { ProfileStore } from "./profile-store.ts";
 import { page } from "./account-pages.ts";
 import type { JobStore } from "./job-store.ts";
-import { fields, validate, type Listing } from "./job.ts";
+import { digest, fields, validate, type Listing } from "./job.ts";
 import { jobForm, jobPage } from "./job-page.ts";
 import { discoveryRoutes } from "./discovery-routes.ts";
 import { utcDay } from "./discovery.ts";
 import { coverageRoutes } from "./coverage-routes.ts";
 import type { VersionStore } from "./version-store.ts";
 
-export function jobRoutes(store: JobStore, versions: VersionStore, now: () => number) {
+export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore, now: () => number) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const keys = new Set<string>(fields);
   router.use((_req, res, next) => {
@@ -21,6 +26,31 @@ export function jobRoutes(store: JobStore, versions: VersionStore, now: () => nu
   });
   router.use("/discover", discoveryRoutes(store, now));
   router.use("/:job/coverage", coverageRoutes(store, versions));
+  router.get("/:job/fit", (req, res) => {
+    const { owner } = res.locals;
+    const { review, basis } = req.query;
+    if (Object.keys(req.query).some(k => k !== "review" && k !== "basis") ||
+        (review !== undefined && (typeof review !== "string" || !review)) ||
+        (basis !== undefined && (typeof basis !== "string" || !/^[a-f0-9]{64}$/.test(basis)))) {
+      return res.sendStatus(400);
+    }
+    const item = store.opportunity(owner, req.params.job);
+    if (!item || (review && !store.review(owner, item.id, review))) return res.sendStatus(404);
+    const latest = store.review(owner, item.id);
+    if (latest && (latest.rubric !== termsRubric || !isDeepStrictEqual(latest.source, sourceOf(item.listing)))) {
+      return res.status(409).send(page("Check the job terms", `<p role="alert">The terms no longer match this listing or rubric.</p>
+        <a href="/jobs/${item.id}/coverage">Review latest terms</a>`));
+    }
+    const profile = profiles.confirmed(owner);
+    const revision = digest(item.listing);
+    // A freshness check only. Identity and every source come from the session and stores.
+    const current = digest([owner, item.id, revision, latest?.id, profile?.revision, rules, rubric]);
+    if ((review && review !== latest?.id) || (basis && basis !== current)) {
+      return res.status(409).send(page("Fit inputs changed", `<p role="alert">These revisions are no longer current.</p>
+        <a href="/jobs/${item.id}/fit">Recalculate with latest details</a>`));
+    }
+    res.send(fitPage(item, revision, profile, latest, current));
+  });
   router.get("/", (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(404);
     res.send(jobForm(store.list(res.locals.owner)));

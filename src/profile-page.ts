@@ -49,7 +49,7 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
     } else if (multi) {
       input = `<textarea ${attrs} rows="3" maxlength="${limit(key)}">${escape(value)}</textarea>`;
     } else {
-      const mode = key === "year" ? "numeric" : ["grade", "scale", "salary"].includes(key) ? "decimal" : "text";
+      const mode = ["year", "experienceYears"].includes(key) ? "numeric" : ["grade", "scale", "salary"].includes(key) ? "decimal" : "text";
       input = `<input ${attrs} inputmode="${mode}" maxlength="${limit(key)}" value="${escape(value)}">`;
     }
     return `<div${multi ? ' class="wide"' : ""}><label for="${key}">${labels[key]}</label>
@@ -87,6 +87,7 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
         </fieldset>
         <fieldset><legend>Optional background</legend><div class="grid">
           ${control("experience", "One role per line. Leave blank if unknown.")}
+          ${control("experienceYears", "Optional for candidate fit. Use whole years from 0 to 99. Leave blank if unknown.")}
           <label class="wide"><input type="checkbox" name="noExperience" value="yes"${raw.experience === "" ? " checked" : ""}> No work experience yet</label>
           ${control("certificates", "One certificate per line.")}${control("links", "One HTTP or HTTPS address per line.")}
         </div></fieldset>

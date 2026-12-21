@@ -3,6 +3,7 @@ export const labels = {
   gradeType: "Grade type", grade: "Grade", scale: "Grade scale",
   beginner: "Beginner skills", intermediate: "Intermediate skills", advanced: "Advanced skills",
   projects: "Projects", experience: "Work experience", certificates: "Certificates", links: "Links",
+  experienceYears: "Completed years of work experience",
   roles: "Preferred roles", cities: "Preferred cities", mode: "Work arrangement",
   availability: "Availability", salary: "Expected salary", currency: "Currency", period: "Pay period",
 };
@@ -53,6 +54,7 @@ export function facts(raw: RawProfile) {
     },
     skills: levels.every(level => raw[level] === undefined) ? null : skills,
     projects: list(raw.projects, /\r?\n/), experience: list(raw.experience, /\r?\n/),
+    experienceYears: raw.experience === "" ? "0" : raw.experienceYears?.trim() || undefined,
     certificates: list(raw.certificates, /\r?\n/), links: list(raw.links, /\r?\n/),
     preferences: {
       roles: list(raw.roles, ","), cities: list(raw.cities, ","), mode: raw.mode,
@@ -81,6 +83,11 @@ export function validate(raw: RawProfile, confirming: boolean): Errors {
     if (!multiline.includes(field) && /[\r\n]/.test(value)) errors[field] = "Use a single line.";
   }
   if (raw.year && !/^(19|20|21)\d{2}$/.test(raw.year.trim())) errors.year = "Enter a four-digit year from 1900 to 2199.";
+  const years = raw.experienceYears?.trim();
+  if (years && !/^(0|[1-9]\d?)$/.test(years)) errors.experienceYears = "Enter whole years from 0 to 99.";
+  else if (years && years !== "0" && raw.experience === "") {
+    errors.experienceYears = "Clear the years or uncheck No work experience yet.";
+  }
   for (const key of ["grade", "scale", "salary"] as const) {
     const value = raw[key]?.trim();
     if (value && !/^\d{1,12}(?:\.\d{1,6})?$/.test(value)) errors[key] = "Enter a non-negative decimal number.";

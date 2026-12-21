@@ -20,6 +20,11 @@ export function sourceOf(job: Listing): Source {
 const normalize = (text: string) => text.normalize("NFKC").trim().replace(/\s+/gu, " ");
 const families = new Map(aliases.flatMap(group => group.map(term => [term.toLowerCase(), group] as const)));
 
+export function termKey(text: string) {
+  const key = normalize(text).toLowerCase();
+  return families.get(key)?.[0].toLowerCase() ?? key;
+}
+
 // Required wins when the same concept appears in both lists.
 export function reviewTerms(input: Terms): Groups | string {
   const seen = new Set<string>();
@@ -52,7 +57,7 @@ export type Score = { matches: Match[]; missing: string[]; total: number; percen
 
 // Escape every term before matching. Keep + and # inside tokens.
 // A JS alias must not match the suffix of Node.js.
-function pattern(term: string) {
+export function termPattern(term: string) {
   const forms = families.get(term.toLowerCase()) ?? [term];
   const literal = forms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   return new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}_+#.])(${literal})(?![\\p{L}\\p{M}\\p{N}_+#])`, "iu");
@@ -71,7 +76,7 @@ export function analyze(draft: Draft, groups: Groups) {
     const total = terms.length;
     if (!readable || !total) return { matches, missing, total, percent: null };
     for (const term of terms) {
-      const find = pattern(term);
+      const find = termPattern(term);
       const hits: Hit[] = [];
       for (const { name, lines } of sections) {
         for (const [index, line] of lines.entries()) {

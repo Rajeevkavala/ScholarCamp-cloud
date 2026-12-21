@@ -168,6 +168,7 @@ export function reportPage(job: string, review: JobReview, rows: VersionInfo[], 
   const path = `/jobs/${job}/coverage`;
   return page("ATS keyword coverage", `
     <nav><a href="/jobs/discover/${job}">← Opportunity details</a>
+      <a href="/jobs/${job}/fit?review=${review.id}">Check candidate fit</a>
       <a href="${path}">Review latest terms</a><a href="${editor}">Open résumé editor</a></nav>
     <h2>${escape(source.title)} · ${escape(source.employer)}</h2>
     <p class="badge">Job review R${review.revision} · Rubric ${review.rubric}</p>

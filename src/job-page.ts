@@ -41,7 +41,7 @@ const hints: Partial<Listing> = {
   sourceUrl: "Optional. Use a public HTTP or HTTPS address. ScholarCamp never opens it.",
   postingId: "If the source gives a stable job ID, enter it with the source URL.",
   graduation: "Include eligible years, degrees or branches as stated.",
-  gradYear: "Only enter a single year explicitly listed as eligible. Keep complex rules above.",
+  gradYear: "Enter a year only if the listing limits eligibility to that single year. Keep complex rules above.",
   experience: "Use 0 only when explicitly stated. Leave unknown requirements blank.",
   postedOn: "Use YYYY-MM-DD only if the source states a date.",
   salary: "Use the full amount in the selected currency, for example 600000.",
@@ -121,6 +121,7 @@ export function jobPage(job: Job, outcome?: string) {
     <a href="/jobs">← Import a job</a> · <a href="/jobs#imports">Your imports</a>
     · <a href="/jobs/discover/${job.id}">View opportunity and save</a>
     · <a href="/jobs/${job.id}/coverage">Check ATS keyword coverage</a>
+    · <a href="/jobs/${job.id}/fit">Check candidate fit</a>
     ${notice ? `<p role="status" tabindex="-1" autofocus>${notice}</p>` : ""}
     <p class="role"><strong>${escape(job.listing.title)}</strong> · ${escape(job.listing.employer)}</p>
     <div class="layout">

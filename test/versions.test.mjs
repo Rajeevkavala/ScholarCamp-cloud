@@ -11,7 +11,7 @@ import { localVersions } from "../src/version-store.ts";
 import { localProfiles } from "../src/profile-store.ts";
 import { localResumes } from "../src/resume-store.ts";
 import { localJobs } from "../src/job-store.ts";
-import { analyze, reviewTerms, rubric } from "../src/coverage.ts";
+import { analyze, reviewTerms, rubric, sourceOf } from "../src/coverage.ts";
 
 const editor = "/resumes/editor";
 const version = id => editor + "/versions/" + id;
@@ -536,4 +536,151 @@ test("P10 enforces session, origin, fixed rubric and production gates", async t 
   assert.equal((await prod.request(null, demo, form)).status, 404);
   assert.equal((await prod.request(null, report)).status, 404);
   assert.deepEqual(readdirSync(prod.directory), []);
+});
+
+const fitPath = (id = "demo-01") => `/jobs/${id}/fit`;
+const fitLink = html => html.match(/href="([^"]+\/fit\?basis=[0-9a-f]{64})"/)[1];
+
+test("P11 fit recomputes only from confirmed profile revisions, preserving source evidence and old drafts", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const job = await importJob(f, a, {
+    title: "Library engineer", requiredSkills: "Java, SQL", preferredSkills: "JUnit",
+    graduation: "2026 only", gradYear: "2026", experience: "2", location: "Hyderabad", workMode: "Hybrid",
+    salary: "600000", currency: "INR", period: "Annual",
+  });
+  const path = fitPath(job);
+  const get = () => readCoverage(f, a, path);
+  const jobs = localJobs(f.directory);
+  const original = jobs.read("student-a", job);
+  assert.match(await readCoverage(f, a, "/jobs/" + job), /Check candidate fit/);
+  await saveVersion(f, a, { Skills: "Java, SQL, JUnit", Education: "Graduated in 2026", Projects: "Java and SQL" });
+  const empty = await get();
+  assert.match(empty, /No confirmed profile/);
+  assert.match(empty, /class="figure">Insufficient evidence/);
+  assert.doesNotMatch(empty, /Graduated in 2026|\d+%<\/strong>/);
+  const save = (revision, values, intent = "confirm") => f.request(a, "/profile", { revision, intent, ...values });
+  assert.equal((await save(0, { noExperience: "yes", experienceYears: "2" })).status, 422);
+  assert.equal((await save(0, { advanced: "Java, JUnit" })).status, 303);
+  const partial = await get();
+  assert.match(partial, /Confirmed profile P1/);
+  assert.match(partial, /Original job terms/);
+  assert.match(partial, /61\.1%/);
+  assert.match(partial, /Confirm your graduation year/);
+  assert.equal((await f.request(a, fitLink(empty))).status, 409);
+  assert.equal((await save(1, {
+    year: "2027", experienceYears: "2", advanced: "Java, SQL, JUnit", projects: "SQL and Java",
+    roles: "Library engineer, <sample>", cities: "Hyderabad", mode: "Hybrid",
+    salary: "600000", currency: "INR", period: "Annual",
+  }, "draft")).status, 303);
+  assert.equal(await get(), partial);
+  assert.equal((await save(2, {})).status, 303);
+  const changed = await get();
+  assert.match(changed, /Confirmed profile P3/);
+  assert.match(changed, /Mandatory mismatch[\s\S]+Unmet · Graduation year[\s\S]+2026.+2027[\s\S]+90\.0%/);
+  assert.match(changed, /Met · Minimum experience/);
+  assert.match(changed, /&lt;sample&gt;/);
+  assert.doesNotMatch(changed, /<sample>|SC-ATS/);
+  assert.equal(await readCoverage(f, a, fitLink(changed)), changed);
+  const stale = await f.request(a, fitLink(partial));
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /61\.1%|90\.0%/);
+  assert.deepEqual(jobs.read("student-a", job), original);
+  assert.equal(jobs.review("student-a", job), undefined);
+  assert.equal(localProfiles(f.directory).latest("student-a").revision, 3);
+  assert.equal(f.store.list("student-a").length, 1);
+});
+
+test("P11 reviewed term revisions change fit independently of ATS and stale reports require recalculation", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const path = fitPath();
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm", beginner: "Java, JUnit" })).status, 303);
+  const version = await saveVersion(f, a, { Skills: "SQL", Projects: "", Education: "" });
+  const first = await readCoverage(f, a, path);
+  assert.match(first, /61\.1%/);
+  const report = await confirmReview(f, a, demo, { version, required: "SQL", preferred: "JUnit" });
+  const ats = await readCoverage(f, a, report);
+  const id = localJobs(f.directory).review("student-a", "demo-01").id;
+  const reviewed = path + "?review=" + id;
+  assert.ok(ats.includes(`href="${reviewed}"`));
+  const r1 = await readCoverage(f, a, reviewed);
+  assert.match(r1, /Reviewed terms R1/);
+  assert.match(r1, /class="figure">22\.2%/);
+  assert.equal((await f.request(a, fitLink(first))).status, 409);
+  await confirmReview(f, a, demo, { version, base: id, required: "Java", preferred: "JUnit" });
+  for (const url of [reviewed, fitLink(r1)]) {
+    const res = await f.request(a, url);
+    assert.equal(res.status, 409);
+    assert.match(await res.text(), /Recalculate with latest details/);
+  }
+  const latest = await readCoverage(f, a, path);
+  assert.match(latest, /Reviewed terms R2/);
+  assert.match(latest, /class="figure">100\.0%/);
+  assert.equal(await readCoverage(f, a, report), ats);
+  assert.equal((await f.request(a, fitPath("demo-02") + "?review=" + id)).status, 404);
+  assert.equal((await f.request(a, fitLink(latest).replace("demo-01", "demo-02"))).status, 409);
+});
+
+test("P11 other owners, expired sessions, query overrides and writes cannot use private fit inputs", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const b = await f.login("student-b");
+  const path = fitPath();
+  const privateJob = await importJob(f, a, { title: "PrivateA title" });
+  const version = await saveVersion(f, a, { Skills: "PrivateA" });
+  await confirmReview(f, a, demo, { version, required: "PrivateA", preferred: "JUnit" });
+  const jobs = localJobs(f.directory);
+  const r1 = jobs.review("student-a", "demo-01");
+  for (const [cookie, advanced] of [[a, "PrivateA, JUnit"], [b, "SQL"]]) {
+    assert.equal((await f.request(cookie, "/profile", { revision: 0, intent: "confirm", advanced })).status, 303);
+  }
+  const original = await readCoverage(f, a, path);
+  assert.match(original, /PrivateA/);
+  assert.match(original, /100\.0%/);
+  for (const method of ["GET", "HEAD"]) {
+    for (const url of [fitPath(privateJob), path + "?review=" + r1.id]) {
+      const res = await f.request(b, url, undefined, undefined, method);
+      assert.equal(res.status, 404);
+      assert.doesNotMatch(await res.text(), /PrivateA/);
+    }
+  }
+  assert.equal((await f.request(b, fitLink(original))).status, 409);
+  const independent = await readCoverage(f, b, path);
+  assert.doesNotMatch(independent, /PrivateA|Reviewed terms/);
+  assert.match(independent, /class="figure">38\.9%/);
+  for (const query of ["owner=student-a", "profile=1", "rubric=other", "review=x&review=y", "basis=bad", "review="]) {
+    assert.equal((await f.request(b, path + "?" + query)).status, 400);
+  }
+  assert.equal((await f.request(b, path, { owner: "student-a" })).status, 404);
+  assert.equal((await f.request(a, path, {}, "https://example.invalid")).status, 403);
+  assert.deepEqual(jobs.review("student-a", "demo-01"), r1);
+  assert.equal(await readCoverage(f, a, path), original);
+  f.expire();
+  assert.equal((await f.request(a, path)).status, 303);
+  assert.equal((await f.request(null, path)).status, 303);
+  const prod = await fixture(t, "production");
+  assert.equal((await prod.request(null, path)).status, 404);
+});
+
+test("P11 stops on an incompatible source or term rubric and resumes after a fresh review", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const jobs = localJobs(f.directory);
+  const owner = "student-a";
+  const id = "demo-01";
+  const source = sourceOf(jobs.opportunity(owner, id).listing);
+  const input = { source, terms, groups: reviewTerms(terms), rubric };
+  let base = "";
+  for (const change of [{ source: { ...source, gradYear: "2025" } }, { rubric: "unavailable" }]) {
+    base = jobs.confirm(owner, id, base, { ...input, ...change });
+    assert.ok(base);
+    const res = await f.request(a, fitPath());
+    assert.equal(res.status, 409);
+    const body = await res.text();
+    assert.match(body, /Review latest terms/);
+    assert.doesNotMatch(body, /class="figure"|2025/);
+  }
+  assert.ok(jobs.confirm(owner, id, base, input));
+  assert.match(await readCoverage(f, a, fitPath()), /Reviewed terms R3/);
 });

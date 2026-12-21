@@ -154,6 +154,7 @@ export function opportunityPage(item: Opportunity, filters: Filters, today: stri
   return page("Opportunity details", `
     <a href="${url(filters)}#results">← Back to results</a>
     · <a href="/jobs/${item.id}/coverage">Check ATS keyword coverage</a>
+    · <a href="/jobs/${item.id}/fit">Check candidate fit</a>
     ${card(item, filters, today, true)}
     <p class="hint">Addresses are plain text. Source information is unverified. Dates use UTC.</p>
     ${loading}`, css);
