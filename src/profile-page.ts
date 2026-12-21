@@ -12,11 +12,13 @@ const styles = `
   fieldset { min-width: 0; margin: 0 0 1.5rem; padding: 1rem 1.3rem 1.5rem; border: 1px solid #cfdbd2; border-radius: .8rem; background: #fffefa; }
   legend { font: 1.6rem Georgia, serif; padding: 0 .4rem; }
   .grid, .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .grid > * { min-width: 0; }
   label, .actions button { margin: 0; }
   .wide { grid-column: 1 / -1; }
   .hint { display: block; color: #49665c; font-size: .92rem; }
   input:not([type=checkbox]), textarea, select { width: 100%; margin-top: .4rem; border: 1px solid #658175; border-radius: .45rem; color: inherit; background: white; padding: .7rem; font: inherit; }
   textarea { resize: vertical; }
+  #college { field-sizing: content; overflow-wrap: anywhere; }
   input[type=checkbox] { width: 1.2rem; height: 1.2rem; vertical-align: middle; accent-color: #165544; }
   .error { display: block; color: #932d12; }
   .actions button:nth-child(2) { background: #deede5; color: #163d34; }
@@ -46,13 +48,13 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
     if (options) {
       input = `<select ${attrs}><option value="">Not specified</option>${options.map(option =>
         `<option${value === option ? " selected" : ""}>${option}</option>`).join("")}</select>`;
-    } else if (multi) {
+    } else if (multi || key === "college") {
       input = `<textarea ${attrs} rows="3" maxlength="${limit(key)}">${escape(value)}</textarea>`;
     } else {
       const mode = ["year", "experienceYears"].includes(key) ? "numeric" : ["grade", "scale", "salary"].includes(key) ? "decimal" : "text";
       input = `<input ${attrs} inputmode="${mode}" maxlength="${limit(key)}" value="${escape(value)}">`;
     }
-    return `<div${multi ? ' class="wide"' : ""}><label for="${key}">${labels[key]}</label>
+    return `<div${multi || key === "college" ? ' class="wide"' : ""}><label for="${key}">${labels[key]}</label>
       ${input}
       ${hint ? `<span class="hint" id="${key}-hint">${hint}</span>` : ""}
       ${errors[key] ? `<span class="error" id="${key}-error">${errors[key]}</span>` : ""}</div>`;
@@ -75,7 +77,8 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
       <form method="post" action="/profile" autocomplete="off">
         <input type="hidden" name="revision" value="${revision}">
         <fieldset><legend>Education</legend><div class="grid">
-          ${control("degree")}${control("branch")}${control("college")}${control("year", "For example, 2027")}
+          ${control("degree")}${control("branch")}${control("college", "Enter one line. Long names wrap automatically.")}
+          ${control("year", "For example, 2027")}
           ${control("gradeType")}${control("grade", "Keep the original value, such as 8.40")}
           ${control("scale", "Maximum grade, such as 10 or 100")}
         </div></fieldset>
@@ -98,7 +101,7 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
         <fieldset><legend>Optional salary</legend><div class="grid">
           ${control("salary", "Full amount in the selected currency")}${control("currency")}${control("period")}
         </div></fieldset>
-        <div id="save" class="actions">
+        <div id="save" class="actions" tabindex="-1" role="group" aria-label="Save options">
           <button name="intent" value="draft">Save draft</button>
           <button name="intent" value="later">Save and resume later</button>
           <button class="secondary wide" name="intent" value="confirm">Confirm entered details</button>

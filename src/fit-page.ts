@@ -14,6 +14,7 @@ const css = styles + `
   .figure { font: 2.6rem Georgia, serif; display: block; margin: .3rem 0; }
   .estimate p:last-child, .panel p:last-child { margin-bottom: 0; }
   .estimate summary { color: #cff5e3; }
+  .estimate summary:focus-visible { outline-color: #ffce9f; }
   .rule, .line { border-top: 1px solid #cbdad1; padding: .8rem 0; }
   .line { display: grid; grid-template-columns: 11rem 1fr 9rem; gap: 1rem; align-items: baseline; }
   .line strong { font-variant-numeric: tabular-nums; text-align: right; }

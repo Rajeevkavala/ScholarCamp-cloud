@@ -13,6 +13,7 @@ export function page(title: string, content: string, styles = "", header = "") {
   <title>${title} · ScholarCamp</title>
   <style>
     * { box-sizing: border-box; }
+    :where([id], a, button, input, textarea, select, summary) { scroll-margin-block: .75rem; }
     body { margin: auto; width: min(88%, 36rem); font: 1rem/1.6 system-ui, sans-serif; background: #fbf9f2; color: #163d34; }
     header { padding: 1.5rem 0; border-bottom: 1px solid #cfd8cb; }
     a, button.secondary { color: inherit; text-decoration: underline; text-underline-offset: .25em; }
@@ -44,7 +45,7 @@ export function page(title: string, content: string, styles = "", header = "") {
 export function signInPage(target: string, message?: string) {
   return page("Sign in to ScholarCamp", `
     <p>Choose a sample student to open their dashboard. Registration, external sign-in and email recovery are disabled.</p>
-    ${message ? `<p role="alert">${message}</p>` : ""}
+    ${message ? `<p role="alert" tabindex="-1" autofocus>${message}</p>` : ""}
     <form method="post" action="/sign-in">
       <input type="hidden" name="returnTo" value="${target}">
       <label for="account">Demo account</label>

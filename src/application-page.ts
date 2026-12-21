@@ -84,7 +84,7 @@ export function trackerPage(view: "board" | "table", rows: Row[], bookmarks: Job
         Applied date · ${e.applied}<br>Résumé · ${e.version}</p></article>`).join("") || '<p class="hint">No entries</p>'}</section>`;
   }).join("")}</div>`;
   return page("Application tracker", `
-    <nav><a href="/account">← Back to account</a><a href="/jobs/discover">Find opportunities</a>
+    <nav aria-label="Application tools"><a href="/account">← Back to account</a><a href="/jobs/discover">Find opportunities</a>
       <a href="/jobs/discover?view=saved">Saved jobs</a></nav>
     <p>${trackerNote} Open an attempt to record a change or review its timeline.</p>
     <p class="hint">Untracked bookmarks appear under Saved. Only Record Applied marks a submission.
@@ -191,7 +191,7 @@ export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[
   return page(`Application · Attempt ${row.attempt}`, `${views()}
     <p>${trackerNote}</p>
     <section class="panel" aria-label="Current status"><h2>${escape(job.title)} · ${escape(job.employer)}</h2>
-      <p>${stage(current.status)} · ${date(current.date)} · ${closed(current.status) ? "Closed" : "Active"}</p>
+      <p aria-live="polite" aria-atomic="true">${stage(current.status)} · ${date(current.date)} · ${closed(current.status) ? "Closed" : "Active"}</p>
       <p>Applied date · ${current.appliedOn ? date(current.appliedOn) : "Not recorded"}<br>
         Résumé · ${resume(current.resume)}</p></section>
     ${related.length > 1 ? `<nav aria-label="Attempts">${related.map(a => `<a href="${root}/${a.id}"${a.id === row.id ? ' aria-current="page"' : ""}>

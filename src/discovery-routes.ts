@@ -40,7 +40,8 @@ export function discoveryRoutes(store: DiscoveryStore, now: () => number) {
       const id = req.params.id;
       if (!store.setSaved(res.locals.owner, id, action === "save")) return res.sendStatus(404);
       const query = queryString(res.locals.filters);
-      res.redirect(303, back === "results" ? root + query + "#results" : root + "/" + encodeURIComponent(id) + query);
+      const detail = root + "/" + encodeURIComponent(id) + query;
+      res.redirect(303, back === "results" ? root + query + "#results" : detail + (back === "detail" ? "#bookmark" : ""));
     });
   router.use((_req, res) => res.sendStatus(404));
   const unavailable: ErrorRequestHandler = (error, req, res, next) => {

@@ -30,6 +30,8 @@ const css = styles + `
   .source { font-size: .9rem; border-top: 1px solid #d2dfd5; padding-top: .7rem; }
   .source span { white-space: pre-wrap; }
   .saved { color: #165544; font-weight: 700; }
+  #bookmark { padding: .25rem .6rem; margin: 0; border-radius: .3rem; }
+  #bookmark:not(.saved) { background: #ecefe9; }
   .expired { font-weight: 700; color: #91280f; }
   .detail { margin: 1.2rem 0; max-width: 49rem; }
   #results { min-width: 0; scroll-margin-top: .7rem; }
@@ -91,7 +93,9 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
   }
   return `<article aria-labelledby="title-${id}"${detail ? ' class="detail"' : ""}>
     <div class="tools"><span class="badge">${source}</span>
-      ${savedAt ? `<span class="saved">Saved · ${escape(savedAt.slice(0, 10))}</span>` : ""}</div>
+      ${detail ? `<span id="bookmark" tabindex="-1" role="status" class="${savedAt ? "saved" : ""}">
+        ${savedAt ? "Saved · " + escape(savedAt.slice(0, 10)) : "Not saved"}</span>`
+        : savedAt ? `<span class="saved">Saved · ${escape(savedAt.slice(0, 10))}</span>` : ""}</div>
     ${detail ? `<h2 id="title-${id}">${title}</h2>` :
       `<h3 id="title-${id}"><a href="${path}${query}">${title}</a></h3>`}
     <p><strong>${escape(job.employer)}</strong> · ${escape(job.location || "Location unknown")} · ${escape(job.workMode || "Work mode unknown")}</p>
@@ -127,7 +131,7 @@ export function resultsPage(results: Results, filters: Filters, today: string) {
   const empty = number > 1 ? "This page has no more jobs." : view === "saved"
     ? "No saved jobs match. Save a job or clear your filters." : "No jobs match. Try removing a filter.";
   return page("Find opportunities", `
-    <nav><a href="/account">← Back to account</a><a href="/jobs">Import a job</a><a href="#results">Skip to results</a></nav>
+    <nav aria-label="Opportunities"><a href="/account">← Back to account</a><a href="/jobs">Import a job</a><a href="#results">Skip to results</a></nav>
     <p>Browse your private imports and synthetic examples. Source addresses are shown as text only.</p>
     <nav class="tabs" aria-label="Job lists">${tabs.join("")}</nav>
     <div class="layout">${filterForm(filters)}

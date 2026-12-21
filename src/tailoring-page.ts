@@ -12,6 +12,7 @@ const css = styles + `
   nav { margin-bottom: 1.5rem; }
   .finish { justify-content: space-between; background: #163d34; color: #fffefa; }
   .finish button { color: #163d34; background: #fffefa; }
+  .finish button:focus-visible { outline-color: #ffce9f; }
   button { width: auto; min-height: 2.75rem; padding: .5rem 1rem; }
   button[disabled] { opacity: .66; }
   .choices button:not(:first-child) { color: #163d34; background: #deede5; }

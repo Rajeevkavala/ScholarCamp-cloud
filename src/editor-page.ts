@@ -23,9 +23,9 @@ const styles = `
   [aria-invalid=true] { border: 2px solid #9a421c; }
   input[type=checkbox] { accent-color: #165544; width: 1.1rem; height: 1.1rem; vertical-align: middle; }
   button { margin: 0; width: auto; }
-  .tools button { color: #165544; background: #e6f1e9; padding: .5rem .8rem; }
+  .tools button { color: #165544; background: #e6f1e9; min-height: 44px; padding: .5rem .8rem; }
   .tools label { margin-right: auto; }
-  button:disabled { opacity: .45; cursor: default; }
+  .tools button:disabled { background: #f3f4f2; color: #53625b; border: 1px dashed #75867e; cursor: default; }
   .hint, summary { color: #456256; font-size: .94rem; }
   summary { cursor: pointer; font-weight: 650; }
   details { margin-top: .6rem; }
@@ -97,9 +97,9 @@ export function editorPage(draft: Draft, rows: VersionInfo[], source: string, er
     <p class="hint">Use synthetic text only. Empty or hidden sections stay out of the preview.
       Your edits never change your sources. Save before leaving or starting again.</p>
     ${errors.length ? `<div role="alert" tabindex="-1" autofocus><strong>Check these sections before saving.</strong>
-      <ul>${errors.map(e => `<li><a href="#${e.name}">${e.message}</a></li>`).join("")}</ul></div>` : ""}
+      <ul>${errors.map((e, i) => `<li><a id="error-${i}" href="#${e.name}">${e.name} · ${e.message}</a></li>`).join("")}</ul></div>` : ""}
     <div class="layout">
-      <form id="editor" action="${root}" method="post" autocomplete="off" spellcheck="false">
+      <form id="editor" tabindex="-1" aria-label="Résumé wording" action="${root}" method="post" autocomplete="off" spellcheck="false">
         ${conflict ? "" : `<input type="hidden" name="base" value="${head?.id ?? ""}">
         <input type="hidden" name="source" value="${source}">`}
         <input type="hidden" name="order" value="${draft.map(p => p.name).join(",")}">
@@ -109,7 +109,8 @@ export function editorPage(draft: Draft, rows: VersionInfo[], source: string, er
           <div class="caption"><label for="${name}">${name} wording</label>
             <span class="hint" id="count-${name}">${text.length} / ${textLimit}</span></div>
           ${name === "Links" ? '<span class="hint">Use one HTTP or HTTPS address per line.</span>' : ""}
-          <textarea name="${name}" id="${name}" rows="4" maxlength="${textLimit}" dir="auto" aria-describedby="count-${name}"
+          <textarea name="${name}" id="${name}" rows="4" maxlength="${textLimit}" dir="auto"
+            aria-describedby="count-${name}${errors.map((e, index) => e.name === name ? ` error-${index}` : "").join("")}"
             ${errors.some(e => e.name === name) ? 'aria-invalid="true"' : ""}>
 ${escape(text)}</textarea>
           <div class="tools">
