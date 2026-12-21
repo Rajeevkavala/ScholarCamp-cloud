@@ -1,0 +1,71 @@
+import { randomBytes } from "node:crypto";
+import express, { type ErrorRequestHandler, type Request, type Response } from "express";
+import session from "express-session";
+import { accountPage, signInPage } from "./account-pages.ts";
+import { destination, sessions } from "./session.ts";
+
+// A single local, synthetic identity provider. Every app gets its own records,
+// session store and signing secret. None of these are a production data store.
+export function demoAccounts(now: () => number) {
+  const router = express.Router({ strict: true, caseSensitive: true });
+  const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
+  const students = new Map([
+    ["student-a", { label: "Student A", record: "note-a", read: false }],
+    ["student-b", { label: "Student B", record: "note-b", read: false }],
+  ]);
+
+  router.use((req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    const host = req.headers.host;
+    const port = req.socket.localPort;
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+      return res.sendStatus(403);
+    }
+    if (req.method === "POST") {
+      if (req.headers.origin !== `http://${host}`) return res.sendStatus(403);
+      if (!req.is("application/x-www-form-urlencoded")) return res.sendStatus(415);
+    }
+    next();
+  });
+  router.use(express.urlencoded({ extended: false, limit: "1kb", parameterLimit: 5 }));
+  router.use(auth.middleware);
+
+  router.get("/sign-in", (req, res) => res.send(signInPage(destination(req.query.returnTo))));
+  router.post("/sign-in", (req, res, next) => {
+    const target = destination(req.body?.returnTo);
+    const owner = req.body?.account;
+    if (typeof owner !== "string" || !students.has(owner)) {
+      return res.status(401).send(signInPage(target, "Unable to sign in. Choose a demo account."));
+    }
+    auth.start(req, owner, (error) => error ? next(error) : res.redirect(303, target));
+  });
+  router.post("/recover", (req, res) => {
+    res.send(signInPage(destination(req.body?.returnTo), "Recovery is unavailable in this demo. No email was sent."));
+  });
+  router.post("/sign-out", auth.end);
+
+  router.route("/account").get(auth.requireOwner, account).post(auth.requireOwner, account);
+  function account(req: Request, res: Response) {
+    // Resolve by session owner first. A supplied ID can only narrow that lookup.
+    const student = students.get(res.locals.owner);
+    const record = req.query.record;
+    if (!student || (record !== undefined && record !== student.record)) {
+      return res.sendStatus(404);
+    }
+    if (req.method === "POST") {
+      const status = req.body?.status;
+      if (Object.keys(req.body ?? {}).length !== 1 || (status !== "read" && status !== "unread")) {
+        return res.sendStatus(400);
+      }
+      student.read = status === "read";
+      return res.redirect(303, `/account?record=${student.record}`);
+    }
+    res.send(accountPage(student));
+  }
+
+  const onError: ErrorRequestHandler = (error, _req, res, _next) => {
+    res.sendStatus(error.status >= 400 && error.status < 500 ? error.status : 500);
+  };
+  router.use(onError);
+  return router;
+}

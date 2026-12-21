@@ -1,5 +1,7 @@
 # ScholarCamp baseline
 
+This page records the historical P01 checkout. For the current dependency install, verification commands and opt-in synthetic accounts, see [P02](phases/P02.md).
+
 P01 adds a local welcome page and process health check. The product architecture, private data flows and MVP remain open. See the [P01 handoff](phases/P01.md) for the tested patch and results.
 
 ## Starting checkout

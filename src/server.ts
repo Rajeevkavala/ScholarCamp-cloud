@@ -1,25 +1,31 @@
 import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import express from "express";
+import { demoAccounts } from "./accounts.ts";
 
 const welcome = readFileSync(new URL("./welcome.html", import.meta.url), "utf8");
 
-export default function handleRequest(request: IncomingMessage, response: ServerResponse) {
-  const path = request.url?.split("?", 1)[0];
+export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.disable("etag");
+  app.enable("strict routing");
+  app.enable("case sensitive routing");
+  const demo = env.NODE_ENV === "development" && env.SCHOLARCAMP_DEMO_ACCOUNTS === "1";
+  const home = demo
+    ? welcome.replace("<!-- account-entry -->", '<a class="account" href="/account">Open demo account →</a>')
+    : welcome;
 
-  if (path !== "/" && path !== "/health") {
-    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    response.end("Not found");
-  } else if (request.method !== "GET" && request.method !== "HEAD") {
-    response.writeHead(405, { Allow: "GET, HEAD" });
-    response.end();
-  } else if (path === "/health") {
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ status: "ok" }));
-  } else {
-    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end(welcome);
-  }
+  app.get("/", (_req, res) => res.send(home));
+  app.get("/health", (_req, res) => res.json({ status: "ok" }));
+  app.all(["/", "/health"], (_req, res) => res.set("Allow", "GET, HEAD").status(405).end());
+  if (demo) app.use(demoAccounts(now));
+  app.use((_req, res) => res.status(404).type("text").send("Not found"));
+  return app;
 }
+
+const handleRequest = createApp();
+export default handleRequest;
 
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 3000);
