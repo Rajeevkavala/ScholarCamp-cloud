@@ -684,3 +684,257 @@ test("P11 stops on an incompatible source or term rubric and resumes after a fre
   assert.ok(jobs.confirm(owner, id, base, input));
   assert.match(await readCoverage(f, a, fitPath()), /Reviewed terms R3/);
 });
+
+const tailorPath = (report, id) => report.split("?")[0] + "/tailor/" + id;
+const formOf = html => ({
+  basis: html.match(/name="basis" value="([a-f0-9]{64})"/)[1],
+  state: html.match(/name="state" value="([-AR]*)"/)[1],
+});
+const catalogue = "Built a Java catalogue with SQL";
+const projects = "Created an HTML reading list\n" + catalogue;
+const listing = { required: "Java, SQL", preferred: "Docker, HTML" };
+
+async function tailoringFixture(t) {
+  const f = await fixture(t);
+  const a = await f.login();
+  const input = { revision: 0, intent: "confirm", degree: "B.Tech", year: "2027",
+    advanced: "Java", projects, certificates: "Sample <course> & practice" };
+  assert.equal((await f.request(a, "/profile", input)).status, 303);
+  const src = await saveVersion(f, a, {});
+  const job = await importJob(f, a, {
+    title: "Catalogue developer", requiredSkills: listing.required, preferredSkills: listing.preferred,
+  });
+  const report = await confirmReview(f, a, coverage(job), { version: src, ...listing });
+  const path = tailorPath(report, src);
+  const jobs = localJobs(f.directory);
+  const review = jobs.review("student-a", job);
+  const get = () => readCoverage(f, a, path);
+  return { ...f, a, src, job, report, path, jobs, review, get };
+}
+
+test("P12 accept, reject and undo keep exactly one edit on V1 with V2 present, then compare and export V3", async t => {
+  const f = await tailoringFixture(t);
+  const { a, src, store, job, jobs, path, report, review, get } = f;
+  const original = store.read("student-a", src);
+  const second = await saveVersion(f, a, { Projects: "Newer wording" });
+  const history = store.list("student-a");
+  const before = await readCoverage(f, a, report);
+  assert.ok(before.includes(`href="${path}"`));
+  let html = await get();
+  assert.equal(await get(), html);
+  assert.match(html, /Missing from the draft · <strong>Docker<\/strong>/);
+  assert.match(html, /The omitted entries mention HTML/);
+  assert.match(html, /What result can you verify\?.*measured value/);
+  assert.match(html, /Profile revision 1/);
+  assert.match(html, /Sample &lt;course&gt; &amp; practice/);
+  assert.doesNotMatch(html, /Newer wording|<course>/);
+  assert.equal(formOf(html).state, "---");
+  for (const [action, expected] of [["accept-focus", "-A-"], ["reject-order", "RA-"],
+    ["accept-bullets", "RAA"], ["undo-bullets", "RA-"]]) {
+    const res = await f.request(a, path, { ...formOf(html), action });
+    assert.equal(res.status, 200);
+    html = await res.text();
+    assert.equal(formOf(html).state, expected);
+    const preview = html.split('id="preview"')[1];
+    assert.match(preview, /Preferred · 50% \(1\/2\) → 0% \(0\/2\)/);
+    assert.match(preview, /Education[\s\S]*Skills[\s\S]*Projects[\s\S]*Built a Java catalogue with SQL/);
+    assert.doesNotMatch(preview, /Docker|HTML|Newer wording/);
+    assert.equal(preview.includes("• "), expected === "RAA");
+  }
+  assert.deepEqual(store.list("student-a"), history);
+  const save = { ...formOf(html), action: "save" };
+  const res = await f.request(a, path, save);
+  assert.equal(res.status, 303);
+  const url = res.headers.get("location");
+  const id = url.split("/").at(-1);
+  assert.equal(url, version(id));
+  const reopened = localVersions(f.directory);
+  const v3 = reopened.read("student-a", id);
+  assert.equal(v3.revision, 3);
+  assert.equal(v3.base, second);
+  const info = v3.tailoring;
+  assert.deepEqual([info.source, info.sourceRevision, info.job, info.review, info.reviewRevision, info.rubric],
+    [src, 1, job, review.id, 1, rubric]);
+  assert.deepEqual(info.changes.map(c => c.id), ["focus"]);
+  assert.match(info.listing, /^[a-f0-9]{64}$/);
+  assert.deepEqual(info.claims.find(c => c.section === "Projects"),
+    { section: "Projects", line: 1, sourceLine: 2, evidence: 0 });
+  const expected = structuredClone(original.draft);
+  const project = expected.find(p => p.name === "Projects");
+  project.text = catalogue;
+  project.evidence = [project.evidence[1]];
+  assert.deepEqual(v3.draft, expected);
+  assert.doesNotMatch(JSON.stringify(v3.draft), /Docker|HTML|Newer wording/);
+  assert.deepEqual(reopened.read("student-a", src), original);
+  assert.equal(reopened.read("student-a", second).draft.find(p => p.name === "Projects").text, "Newer wording");
+  assert.equal((await f.request(a, path, save)).status, 409);
+  assert.equal(reopened.list("student-a").length, 3);
+  assert.match((await f.open(a)).html, /Tailored from V1/);
+  const saved = await (await f.request(a, url)).text();
+  assert.match(saved, /Review R1 · SC-TAILOR-1/);
+  assert.match(saved, /V1, line 2<\/a>\s*· Profile revision 1/);
+  assert.ok(saved.includes(report + "&amp;compare=" + id));
+  assert.match(await (await f.request(a, compare(src, id))).text(), /Changed sections · Projects<\/p>/);
+  await confirmReview(f, a, coverage(job), { version: second, base: review.id, required: "Other" });
+  assert.equal(jobs.review("student-a", job).revision, 2);
+  assert.equal(await (await f.request(a, url)).text(), saved);
+  const ats = await readCoverage(f, a, report + "&compare=" + id);
+  assert.match(ats, /Job review R1 · Rubric SC-ATS-1/);
+  assert.match(ats, /Lost matches · HTML/);
+  for (const suffix of ["", "?style=compact"]) {
+    const exported = await (await f.request(a, url + "/export" + suffix)).text();
+    assert.match(exported, /Saved résumé V3/);
+    assert.match(exported, /Built a Java catalogue with SQL/);
+    assert.doesNotMatch(exported, /Docker|HTML|Newer wording|Profile revision|SC-TAILOR/);
+  }
+});
+
+test("P12 new versions, profile confirmations, evidence and job reviews invalidate open choices", async t => {
+  const f = await tailoringFixture(t);
+  const { a, src, path, get, review, job } = f;
+  const form = async () => ({ ...formOf(await get()), action: "save", state: "AAA" });
+  const stale = async old => {
+    const history = f.store.list("student-a");
+    const res = await f.request(a, path, old);
+    assert.equal(res.status, 409);
+    assert.match(await res.text(), /Nothing was saved/);
+    assert.deepEqual(f.store.list("student-a"), history);
+  };
+  const first = await form();
+  await saveVersion(f, a, { Skills: "SQL" });
+  await stale(first);
+  const second = await form();
+  assert.equal((await f.request(a, "/profile", { revision: 1, intent: "draft", cities: "Hyderabad" })).status, 303);
+  assert.deepEqual(await form(), second);
+  assert.equal((await f.request(a, "/profile", { revision: 2, intent: "confirm" })).status, 303);
+  await stale(second);
+  const third = await form();
+  const pasted = await f.request(a, "/resumes/manual/review", { action: "manual", version: 0, text: "Skills: XML" });
+  assert.equal(pasted.status, 303);
+  assert.deepEqual(await form(), third);
+  assert.equal((await f.request(a, pasted.headers.get("location"),
+    { action: "confirm", version: 1, profile: 3, choice0: "include", value0: "XML" })).status, 303);
+  await stale(third);
+  const last = await form();
+  await confirmReview(f, a, coverage(job), { version: src, base: review.id, required: "SQL" });
+  await stale(last);
+  assert.equal((await f.request(a, path)).status, 409);
+});
+
+test("P12 confirms complete lines only and excludes unconfirmed experience, metrics and stale values", async t => {
+  const f = await tailoringFixture(t);
+  const { a, src, path, report } = f;
+  const edits = { Projects: catalogue + " with a 55% improvement", Experience: "Docker work", hideExperience: "yes" };
+  const unsupported = await saveVersion(f, a, edits);
+  const bad = tailorPath(report, unsupported);
+  const res = await f.request(a, bad);
+  assert.equal(res.status, 422);
+  const html = await res.text();
+  assert.match(html, /Projects, line 1 · Experience, line 1/);
+  assert.doesNotMatch(html, /55%|Docker|name="basis"/);
+  const input = { ...formOf(await f.get()), state: "AAA", action: "save" };
+  assert.equal((await f.request(a, bad, input)).status, 409);
+  assert.equal((await f.request(a, "/profile", { revision: 1, intent: "confirm", projects: "Corrected fact" })).status, 303);
+  assert.equal((await f.request(a, path)).status, 422);
+  assert.equal((await f.request(a, path, input)).status, 409);
+  assert.equal(f.store.list("student-a").length, 2);
+  assert.equal(f.store.read("student-a", src).tailoring, undefined);
+});
+
+test("P12 owner, review, origin and strict choice checks prevent unauthorized or invented variants", async t => {
+  const f = await tailoringFixture(t);
+  const { a, src, store, path, report } = f;
+  const b = await f.login("student-b");
+  const bSrc = await saveVersion(f, b, { Skills: "Example B" });
+  const body = { ...formOf(await f.get()), state: "AAA", action: "save" };
+  const sharedA = await confirmReview(f, a, demo, { version: src, ...listing });
+  const sharedB = await confirmReview(f, b, demo, { version: bSrc, ...listing });
+  for (const url of [path, tailorPath(report, bSrc), tailorPath(sharedA, bSrc), tailorPath(sharedB, src)]) {
+    for (const verb of ["GET", "HEAD", "POST"]) {
+      const res = await f.request(b, url, verb === "POST" ? body : undefined, undefined, verb);
+      assert.equal(res.status, 404);
+      assert.doesNotMatch(await res.text(), /Catalogue developer|Java catalogue|Docker/);
+    }
+  }
+  assert.equal((await f.request(a, tailorPath(sharedA, src), body)).status, 409);
+  assert.equal((await f.request(a, path, body, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(a, path + "?owner=student-b")).status, 400);
+  assert.equal((await f.request(a, path, { ...body, state: "R--" })).status, 422);
+  for (const change of [{ owner: "student-b" }, { action: "accept-docker" }, { state: "AAAA" },
+    { state: "XY-" }, { Projects: "Docker" }, { source: bSrc }, { evidence: "100%" }]) {
+    assert.equal((await f.request(a, path, { ...body, ...change })).status, 400);
+  }
+  assert.equal((await f.request(a, path, { ...body, state: "A".repeat(2100) })).status, 413);
+  assert.equal(store.list("student-a").length, 1);
+  const results = await Promise.all([f.request(a, path, body), f.request(a, path, body)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [303, 409]);
+  const id = store.list("student-a")[0].id;
+  const saved = store.read("student-a", id);
+  assert.equal(saved.draft[0].name, "Projects");
+  assert.equal(saved.draft[0].text, "• " + catalogue);
+  assert.equal(saved.tailoring.changes.length, 3);
+  assert.equal(store.read("student-b", id), undefined);
+  assert.equal(store.appendVariant("student-b", bSrc, saved.draft, saved.tailoring), undefined);
+  assert.equal(store.list("student-b").length, 1);
+  for (const url of [version(id), version(id) + "/export", sharedA + "&compare=" + id]) {
+    assert.equal((await f.request(b, url)).status, 404);
+  }
+  f.expire();
+  assert.equal((await f.request(a, path)).status, 303);
+  assert.equal((await f.request(a, path, body)).status, 401);
+  assert.equal((await (await fixture(t, "production")).request(null, path)).status, 404);
+});
+
+test("P12 P05 corrections retain document and line links while rejected skills and unverified numbers stay out", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const res = await f.request(a, "/resumes/manual/review", { version: 0, action: "manual",
+    text: "Projects\nBuilt a Java reader for 100 users\n\nSkills: Docker, Java" });
+  assert.equal(res.status, 303);
+  const review = res.headers.get("location");
+  const project = "Built a Java reader";
+  assert.equal((await f.request(a, review, { version: 1, profile: 0, action: "confirm",
+    choice0: "accept", value0: project, choice1: "reject", choice2: "accept", value2: "Java" })).status, 303);
+  const src = await saveVersion(f, a, { hideSkills: "yes" });
+  const report = await confirmReview(f, a, demo, { version: src, required: "Java", preferred: "Docker" });
+  const path = tailorPath(report, src);
+  const html = await readCoverage(f, a, path);
+  assert.ok(html.includes(`href="${review}">Pasted text · Line 2`));
+  assert.doesNotMatch(html, /100 users/);
+  assert.equal(formOf(html).state, "-");
+  const accepted = await f.request(a, path, { ...formOf(html), action: "accept-bullets" });
+  const saved = await f.request(a, path, { ...formOf(await accepted.text()), action: "save" });
+  assert.equal(saved.status, 303);
+  const url = saved.headers.get("location");
+  const variant = localVersions(f.directory).read("student-a", url.split("/").at(-1));
+  const section = variant.draft.find(p => p.name === "Projects");
+  assert.equal(section.text, "• " + project);
+  assert.deepEqual(section.evidence, [{ value: project, line: 2, source: "manual", document: review.split("/")[2] }]);
+  assert.equal(variant.draft.find(p => p.name === "Skills").hidden, true);
+  assert.doesNotMatch(JSON.stringify(variant.draft), /Docker|100 users/);
+  assert.ok((await (await f.request(a, url)).text()).includes(`href="${review}">Pasted text · Line 2`));
+  const unchanged = await readCoverage(f, a, tailorPath(report, variant.id));
+  assert.match(unchanged, /No supported changes/);
+  assert.doesNotMatch(unchanged, /Save as new version/);
+});
+
+test("P12 preserves complete existing bullets, dates and numbers without inferring Java from JavaScript", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const kept = "• Used Java for 3 sample tests in 2025";
+  const other = "• Created a JavaScript demo";
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm",
+    projects: other + "\n" + kept })).status, 303);
+  const src = await saveVersion(f, a, {});
+  const report = await confirmReview(f, a, demo, { version: src, required: "Java", preferred: "Docker" });
+  const path = tailorPath(report, src);
+  const html = await readCoverage(f, a, path);
+  assert.equal(formOf(html).state, "-");
+  assert.match(html, /Keep projects with required terms/);
+  assert.doesNotMatch(html, /Format projects as bullets/);
+  const res = await f.request(a, path, { ...formOf(html), state: "A", action: "save" });
+  assert.equal(res.status, 303);
+  const target = f.store.read("student-a", res.headers.get("location").split("/").at(-1));
+  assert.equal(target.draft.find(p => p.name === "Projects").text, kept);
+  assert.deepEqual(target.tailoring.claims, [{ section: "Projects", line: 1, sourceLine: 2, evidence: 0 }]);
+});

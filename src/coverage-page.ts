@@ -172,6 +172,8 @@ export function reportPage(job: string, review: JobReview, rows: VersionInfo[], 
       <a href="${path}">Review latest terms</a><a href="${editor}">Open résumé editor</a></nav>
     <h2>${escape(source.title)} · ${escape(source.employer)}</h2>
     <p class="badge">Job review R${review.revision} · Rubric ${review.rubric}</p>
+    <nav aria-label="Create a job variant">${[left, right].map(v => v
+      ? `<a href="${path}/${review.id}/tailor/${v.id}">Tailor V${v.revision} for this job</a>` : "").join("")}</nav>
     <table aria-label="Coverage by résumé version">
       <thead><tr><th scope="col">Résumé</th><th scope="col">Required</th><th scope="col">Preferred</th></tr></thead>
       <tbody>${summaryRow(left, first)}${right && second ? summaryRow(right, second) : ""}</tbody>

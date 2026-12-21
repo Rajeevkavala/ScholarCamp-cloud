@@ -63,11 +63,15 @@ export function termPattern(term: string) {
   return new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}_+#.])(${literal})(?![\\p{L}\\p{M}\\p{N}_+#])`, "iu");
 }
 
+export function coverageLine(line: string) {
+  return normalize(line.replace(/https?:\/\/\S+/giu, " "));
+}
+
 export function analyze(draft: Draft, groups: Groups) {
   const visible = draft.filter(part => !part.hidden && part.text.trim());
   const sections = visible.filter(part => part.name !== "Links").map(part => ({
     name: part.name,
-    lines: part.text.split("\n").map(line => normalize(line.replace(/https?:\/\/\S+/giu, " "))),
+    lines: part.text.split("\n").map(coverageLine),
   }));
   const readable = sections.some(({ lines }) => lines.some(line => /[\p{L}\p{N}]/u.test(line)));
   function score(terms: string[]): Score {

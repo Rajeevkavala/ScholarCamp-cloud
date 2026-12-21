@@ -47,15 +47,19 @@ const styles = `
   }
 `;
 
+export function sourceLabel(e: Part["evidence"][number]) {
+  return "profile" in e ? `Profile revision ${e.profile}`
+    : `<a href="/resumes/${e.document}/review">${e.source === "manual" ? "Pasted text" : e.source.toUpperCase()} · Line ${e.line}</a>`;
+}
+
 function sources(part: Part) {
   if (!part.evidence.length) return '<p class="hint">No confirmed source. Any text here is your own wording.</p>';
   return `<details><summary>Confirmed sources (${part.evidence.length})</summary><ul>
-    ${part.evidence.map(e => `<li>${'profile' in e ? `Profile revision ${e.profile}`
-      : `<a href="/resumes/${e.document}/review">${e.source === "manual" ? "Pasted text" : e.source.toUpperCase()} · Line ${e.line}</a>`}
+    ${part.evidence.map(e => `<li>${sourceLabel(e)}
       — <bdi>${escape(e.value)}</bdi></li>`).join("")}</ul></details>`;
 }
 
-function sheet(draft: Draft) {
+export function sheet(draft: Draft) {
   const visible = draft.filter(part => !part.hidden && part.text.trim());
   return `<div class="sheet">${visible.length ? visible.map(part => `<section>
     <h3>${part.name}</h3><p dir="auto">${escape(part.text)}</p></section>`).join("")
@@ -71,7 +75,8 @@ function history(rows: VersionInfo[]) {
       <label>To version<select name="to">${options(0)}</select></label>
       <button>Compare versions</button></form>` : "<p>Save two versions to compare them.</p>"}
     <ol>${rows.map(row => `<li><a href="${root}/versions/${row.id}">Open V${row.revision}</a>
-      ${row === rows[0] ? " · Latest" : ""}${row.base ? ` · Based on V${row.revision - 1}` : ""}
+      ${row === rows[0] ? " · Latest" : ""}${row.tailoredFrom ? ` · Tailored from V${row.tailoredFrom}`
+        : row.base ? ` · Based on V${row.revision - 1}` : ""}
       ${row.restored ? ` · Restored from V${rows.find(r => r.id === row.restored)!.revision}` : ""}
       · <time datetime="${row.created}">${row.created.slice(0, 16).replace("T", " ")} UTC</time></li>`).join("")}</ol></section>`;
 }
@@ -164,11 +169,36 @@ const previewScript = `
   window.addEventListener("pageshow", render);
 `;
 
-function detail(part: Part) {
+function detail(part: Part, linkLines = false) {
+  const copy = linkLines ? part.text.split("\n").map((line, i) =>
+    `<span id="source-${part.name}-${i + 1}" tabindex="-1">${escape(line)}</span>`).join("\n") : escape(part.text);
   return `<p>${part.hidden ? "Hidden" : part.text.trim() ? "Visible" : "Empty"}</p>
-    <p class="copy" dir="auto">${escape(part.text)}</p>
+    <p class="copy" dir="auto">${copy}</p>
     ${part.text !== original(part) ? '<p class="hint">Student wording differs from the confirmed sources.</p>' : ""}
     ${sources(part)}`;
+}
+
+function variantDetails(version: Version) {
+  const variant = version.tailoring;
+  if (!variant) return "";
+  const { source, sourceRevision, job, listing, review, reviewRevision, rubric, changes, claims } = variant;
+  const path = `/jobs/${job}/coverage/${review}?version=${source}&amp;compare=${version.id}`;
+  return `<section class="change"><h2>Tailored for ${escape(variant.title)} · ${escape(variant.employer)}</h2>
+    <p><a href="${root}/versions/${source}">Source V${sourceRevision}</a> ·
+      <a href="/jobs/discover/${job}">Job revision ${listing.slice(0, 10)}</a>
+      · Review R${reviewRevision} · ${variant.method}</p>
+    <nav><a href="${path}">Compare keyword coverage · ${rubric}</a>
+      <a href="${root}/compare?from=${source}&amp;to=${version.id}">Compare with source V${sourceRevision}</a></nav>
+    <h3>Accepted changes</h3><ul>${changes.map(c =>
+      `<li><strong>${escape(c.label)}</strong> · ${escape(c.reason)}</li>`).join("")}</ul>
+    <details><summary>Claim sources (${claims.length})</summary><ul>${claims.map(c => {
+      const part = version.draft.find(p => p.name === c.section)!;
+      const ref = part.evidence[c.evidence];
+      return `<li>${c.section}${part.hidden ? " (hidden)" : ""}, line ${c.line} ·
+        <a href="${root}/versions/${source}#source-${c.section}-${c.sourceLine}"
+          aria-label="V${sourceRevision}, line ${c.sourceLine} · ${c.section}">V${sourceRevision}, line ${c.sourceLine}</a>
+        · ${sourceLabel(ref)} · <bdi>${escape(ref.value)}</bdi></li>`;
+    }).join("")}</ul></details></section>`;
 }
 
 export function versionPage(version: Version, head: VersionInfo) {
@@ -181,9 +211,10 @@ export function versionPage(version: Version, head: VersionInfo) {
         <p>Restoring copies wording, order, visibility and sources into a new version. All earlier versions stay available.</p>
         <button>Restore V${version.revision} as V${head.revision + 1}</button>
       </form>`}
+    ${variantDetails(version)}
     <h2>Saved preview</h2>${sheet(version.draft)}
     <h2>All saved sections and sources</h2>
-    ${version.draft.map(p => `<details><summary>${p.name}${p.hidden ? " · Hidden" : ""}</summary>${detail(p)}</details>`).join("")}`, styles);
+    ${version.draft.map(p => `<details><summary>${p.name}${p.hidden ? " · Hidden" : ""}</summary>${detail(p, true)}</details>`).join("")}`, styles);
 }
 
 export function comparisonPage(a: Version, b: Version) {

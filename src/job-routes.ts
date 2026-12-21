@@ -12,8 +12,11 @@ import { discoveryRoutes } from "./discovery-routes.ts";
 import { utcDay } from "./discovery.ts";
 import { coverageRoutes } from "./coverage-routes.ts";
 import type { VersionStore } from "./version-store.ts";
+import type { ResumeStore } from "./resume-store.ts";
+import { tailoringHandler } from "./tailoring-route.ts";
 
-export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore, now: () => number) {
+export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore,
+  resumes: ResumeStore, now: () => number) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const keys = new Set<string>(fields);
   router.use((_req, res, next) => {
@@ -25,6 +28,9 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
     next();
   });
   router.use("/discover", discoveryRoutes(store, now));
+  const tailor = tailoringHandler(store, versions, profiles, resumes);
+  router.route("/:job/coverage/:review/tailor/:version").get(tailor)
+    .post(express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit: 4 }), tailor);
   router.use("/:job/coverage", coverageRoutes(store, versions));
   router.get("/:job/fit", (req, res) => {
     const { owner } = res.locals;

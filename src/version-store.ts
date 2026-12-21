@@ -2,15 +2,18 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { privateDatabase } from "./private-database.ts";
 import type { Draft } from "./draft.ts";
+import type { Tailoring } from "./tailoring.ts";
 
 export type VersionInfo = {
   id: string; revision: number; base: string | null; restored: string | null; created: string;
+  tailoredFrom?: number | null;
 };
-export type Version = VersionInfo & { draft: Draft };
+export type Version = VersionInfo & { draft: Draft; tailoring?: Tailoring };
 export interface VersionStore {
   list(owner: string): VersionInfo[];
   read(owner: string, id: string): Version | undefined;
   append(owner: string, base: string | null, change: { draft: Draft } | { restore: string }): boolean;
+  appendVariant(owner: string, head: string, draft: Draft, tailoring: Tailoring): string | undefined;
 }
 
 export function localVersions(directory = ".scholarcamp-demo"): VersionStore {
@@ -21,6 +24,10 @@ export function localVersions(directory = ".scholarcamp-demo"): VersionStore {
         owner TEXT NOT NULL, id TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL,
         base TEXT, restored TEXT, created TEXT NOT NULL, draft TEXT NOT NULL,
         PRIMARY KEY (owner, revision)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS tailoring (
+        owner TEXT NOT NULL, version TEXT NOT NULL, metadata TEXT NOT NULL,
+        PRIMARY KEY (owner, version), FOREIGN KEY(version) REFERENCES versions(id)
       ) STRICT`);
       return operation(db);
     } finally {
@@ -30,15 +37,46 @@ export function localVersions(directory = ".scholarcamp-demo"): VersionStore {
 
   return {
     list(owner) {
-      return run(db => db.prepare(`SELECT id, revision, base, restored, created FROM versions
-        WHERE owner = ? ORDER BY revision DESC`).all(owner) as VersionInfo[]);
+      return run(db => db.prepare(`SELECT id, revision, base, restored, created,
+          json_extract(t.metadata, '$.sourceRevision') AS tailoredFrom
+        FROM versions v LEFT JOIN tailoring t ON t.version = v.id AND t.owner = v.owner
+        WHERE v.owner = ? ORDER BY revision DESC`).all(owner) as VersionInfo[]);
     },
     read(owner, id) {
       return run(db => {
         const row = db.prepare(`SELECT id, revision, base, restored, created, draft FROM versions
           WHERE owner = ? AND id = ?`).get(owner, id);
         if (!row) return;
-        return { ...row, draft: JSON.parse(String(row.draft)) } as Version;
+        const variant = db.prepare("SELECT metadata FROM tailoring WHERE owner = ? AND version = ?").get(owner, id);
+        return { ...row, draft: JSON.parse(String(row.draft)),
+          ...(variant && { tailoring: JSON.parse(String(variant.metadata)) }) } as Version;
+      });
+    },
+    appendVariant(owner, head, draft, tailoring) {
+      // The selected source may be older than the history head. Pin both and
+      // commit the new snapshot and provenance together or neither.
+      return run(db => {
+        const id = randomUUID();
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const result = db.prepare(`INSERT INTO versions (owner, id, revision, base, created, draft)
+            SELECT owner, ?, revision + 1, id, ?, ? FROM versions
+            WHERE owner = ? AND id = ? AND revision = (SELECT MAX(revision) FROM versions WHERE owner = ?)
+              AND EXISTS (SELECT 1 FROM versions WHERE owner = ? AND id = ? AND revision = ?)`)
+            .run(id, new Date().toISOString(), JSON.stringify(draft), owner, head, owner,
+              owner, tailoring.source, tailoring.sourceRevision);
+          if (!result.changes) {
+            db.exec("ROLLBACK");
+            return;
+          }
+          db.prepare("INSERT INTO tailoring (owner, version, metadata) VALUES (?, ?, ?)")
+            .run(owner, id, JSON.stringify(tailoring));
+          db.exec("COMMIT");
+          return id;
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
       });
     },
     append(owner, base, change) {
