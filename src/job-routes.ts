@@ -14,6 +14,7 @@ import { coverageRoutes } from "./coverage-routes.ts";
 import type { VersionStore } from "./version-store.ts";
 import type { ResumeStore } from "./resume-store.ts";
 import { tailoringHandler } from "./tailoring-route.ts";
+import { applicationRoutes } from "./application-routes.ts";
 
 export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore,
   resumes: ResumeStore, now: () => number) {
@@ -28,6 +29,7 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
     next();
   });
   router.use("/discover", discoveryRoutes(store, now));
+  router.use("/applications", applicationRoutes(store, versions, now));
   const tailor = tailoringHandler(store, versions, profiles, resumes);
   router.route("/:job/coverage/:review/tailor/:version").get(tailor)
     .post(express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit: 4 }), tailor);

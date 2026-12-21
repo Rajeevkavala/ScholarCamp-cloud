@@ -4,6 +4,7 @@ import { privateDatabase } from "./private-database.ts";
 import { digest, identity, submitted, type Listing } from "./job.ts";
 import { localDiscovery, type DiscoveryStore } from "./discovery-store.ts";
 import { localCoverage, type CoverageStore } from "./coverage-store.ts";
+import { localApplications, type ApplicationStore } from "./application-store.ts";
 
 export type JobSummary = {
   id: string; title: string; employer: string; location: string; postingId: string; importedAt: string;
@@ -15,6 +16,7 @@ export type Job = {
   related: JobSummary[];
 };
 export interface JobStore extends DiscoveryStore, CoverageStore {
+  applications: ApplicationStore;
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
   read(owner: string, id: string): Job | undefined;
@@ -24,7 +26,10 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
   function run<T>(operation: (db: DatabaseSync) => T): T {
     const db = privateDatabase(directory, "jobs", "imports.sqlite");
     try {
-      db.exec(`PRAGMA foreign_keys = ON;
+      // Give a concurrent local writer time to commit its retry receipt before
+      // checking for conflicts. Bound the wait on the synchronous connection.
+      db.exec(`PRAGMA busy_timeout = 1000;
+        PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS jobs (
           owner TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL, match_key TEXT NOT NULL,
           method TEXT NOT NULL, listing TEXT NOT NULL, imported_at TEXT NOT NULL,
@@ -47,6 +52,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
     json_extract(listing, '$.postingId') AS postingId, imported_at AS importedAt FROM jobs WHERE owner = ?`;
 
   return {
+    applications: localApplications(run, now),
     ...localDiscovery(run, now),
     ...localCoverage(run),
     import(owner, listing, raw) {

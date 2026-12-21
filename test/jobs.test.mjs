@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -7,6 +8,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { localJobs } from "../src/job-store.ts";
+import { localVersions } from "../src/version-store.ts";
+import { fromConfirmed } from "../src/draft.ts";
+import { facts } from "../src/profile.ts";
 import { createApp } from "../src/server.ts";
 
 const sample = {
@@ -479,5 +483,300 @@ test("P09 writes require a same-origin session and explicit actions, with no pro
     assert.equal((await prod.request(null, url)).status, 404);
   }
   assert.equal((await prod.request(null, path, save)).status, 404);
+  assert.deepEqual(readdirSync(prod.directory), []);
+});
+
+const tracker = "/jobs/applications";
+const tracking = id => tracker + "/job/" + id;
+const change = (action, revision, extra = {}) => ({
+  request: randomUUID(), revision, action, ...action !== "undo" && { date: "2026-08-15" }, ...extra,
+});
+const initial = () => change("start", 0, { previous: "", date: "2026-08-01" });
+const receiptId = response => response.headers.get("location").split("/").at(-1);
+
+function sampleVersion(directory, owner = "student-a", values = { advanced: "Java" }) {
+  const versions = localVersions(directory);
+  const draft = fromConfirmed({ revision: 1, source: "manual", facts: facts(values) }, []);
+  assert.ok(versions.append(owner, versions.list(owner)[0]?.id ?? null, { draft }));
+  return versions.list(owner)[0].id;
+}
+
+async function track(f, cookie, job = "demo-01") {
+  const response = await f.request(cookie, tracking(job), initial());
+  assert.equal(response.status, 303);
+  const id = receiptId(response);
+  const path = tracker + "/" + id;
+  return { path, id, post: body => f.request(cookie, path, body),
+    read: () => f.store.applications.read("student-a", id) };
+}
+
+test("P13 bookmark, preparation and navigation never set Applied, both tracker views pin the submitted date and V1", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const sourceUrl = "https://example.invalid/jobs/481?utm_source=synthetic&view=1";
+  const { id: job, html } = await f.submit(a, { ...sample, sourceUrl });
+  assert.ok(html.includes(tracking(job)));
+  const get = path => readPage(f.request, a, path);
+  const saved = discover + "/" + job + "/saved";
+  assert.equal((await f.request(a, saved, { action: "save" })).status, 303);
+  assert.match(await get(tracker), /Bookmark/);
+  assert.match(await get(tracker + "?view=board"), /Applied date · Not recorded/);
+  assert.match(await get(tracking(job)), /Track as Saved/);
+  assert.equal(f.store.applications.list("student-a").length, 0);
+  const v1 = sampleVersion(f.directory);
+  const { path, id, post, read } = await track(f, a, job);
+  assert.equal((await f.request(a, tracking(job))).headers.get("location"), path);
+  assert.equal(read().current.appliedOn, null);
+  assert.equal(read().job.originalUrl, sourceUrl);
+  assert.equal(read().job.sourceUrl, "https://example.invalid/jobs/481?view=1");
+  assert.match(await get(path), /utm_source=synthetic&amp;view=1/);
+  assert.equal((await post(change("Preparing", 1, { date: "2026-08-03", version: v1 }))).status, 303);
+  sampleVersion(f.directory);
+  assert.equal(read().current.appliedOn, null);
+  assert.match(await get(path), /Applied date · Not recorded/);
+  assert.doesNotMatch(await get(tracker), /Bookmark/);
+  assert.equal((await f.request(a, saved, { action: "unsave" })).status, 303);
+  assert.equal(read().revision, 2);
+  const applied = change("record-applied", 2, { date: "2026-08-08", version: v1 });
+  assert.equal((await post(applied)).status, 303);
+  assert.equal((await post(change("Interview", 3))).status, 303);
+  const interview = read();
+  assert.deepEqual(interview.current, { status: "Interview", date: "2026-08-15", appliedOn: "2026-08-08",
+    resume: { id: v1, revision: 1 } });
+  assert.deepEqual(interview.events.map(e => e.step.status), ["Saved", "Preparing", "Applied", "Interview"]);
+  for (const url of [tracker, tracker + "?view=board", path]) {
+    const page = await get(url);
+    assert.match(page, /Interview/);
+    assert.match(page, /2026-08-08/);
+    assert.ok(page.includes(`href="/resumes/editor/versions/${v1}">V1</a>`));
+  }
+  assert.match(await get(path), /Timeline[\s\S]+Saved[\s\S]+Preparing[\s\S]+Applied[\s\S]+Interview/);
+  assert.equal((await post(applied)).headers.get("location"), path);
+  assert.deepEqual(localJobs(f.directory).applications.read("student-a", id), interview);
+});
+
+test("P13 a tailored version belongs only to the selected job, including during corrections", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const project = { projects: "Built a Java catalogue" };
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm", ...project })).status, 303);
+  const source = sampleVersion(f.directory, "student-a", project);
+  const report = await f.request(a, "/jobs/demo-01/coverage", {
+    base: "", version: source, required: "Java", preferred: "Docker",
+  });
+  assert.equal(report.status, 303);
+  const url = report.headers.get("location").split("?")[0] + "/tailor/" + source;
+  const html = await readPage(f.request, a, url);
+  const basis = html.match(/name="basis" value="([a-f0-9]{64})"/)[1];
+  const save = await f.request(a, url, { action: "save", state: "A", basis });
+  assert.equal(save.status, 303);
+  const version = receiptId(save);
+  const first = await track(f, a);
+  const other = await track(f, a, "demo-02");
+  assert.match(await readPage(f.request, a, first.path), /V2 · Tailored for this job/);
+  assert.ok(!(await readPage(f.request, a, other.path)).includes(version));
+  assert.equal((await first.post(change("record-applied", 1, { version }))).status, 303);
+  assert.deepEqual(first.read().current.resume, { id: version, revision: 2 });
+  assert.equal((await other.post(change("Preparing", 1, { version }))).status, 404);
+  assert.equal((await other.post(change("record-applied", 1, { version: source }))).status, 303);
+  const before = other.read();
+  assert.equal((await other.post(change("correct", 2, { target: 2, reason: "Wrong file", version }))).status, 404);
+  assert.deepEqual(other.read(), before);
+});
+
+test("P13 concurrent and repeated requests append once, including stale exact retries and conflicting payloads", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const input = initial();
+  const start = body => f.request(a, tracking("demo-01"), body);
+  const replies = await Promise.all([start(input), start(input)]);
+  assert.deepEqual(replies.map(r => r.status), [303, 303]);
+  assert.equal(receiptId(replies[0]), receiptId(replies[1]));
+  assert.equal((await start(initial())).status, 409);
+  const id = receiptId(replies[0]);
+  const update = body => f.request(a, tracker + "/" + id, body);
+  const body = change("record-applied", 1, { version: "" });
+  const repeated = await Promise.all([update(body), update(body)]);
+  assert.deepEqual(repeated.map(r => r.status), [303, 303]);
+  assert.equal((await update({ ...body, date: "2026-08-13" })).status, 409);
+  assert.equal((await update(change("Preparing", 1, { version: "" }))).status, 409);
+  const race = await Promise.all([update(change("Interview", 2)), update(change("Assessment", 2))]);
+  assert.deepEqual(race.map(r => r.status).sort(), [303, 409]);
+  assert.equal(receiptId(await start(input)), id);
+  assert.equal(receiptId(await update(body)), id);
+  assert.equal(f.store.applications.read("student-a", id).events.length, 3);
+  const other = body => f.request(a, tracking("demo-02"), body);
+  assert.equal((await other(input)).status, 409);
+  const create = await Promise.all([other(initial()), other(initial())]);
+  assert.deepEqual(create.map(r => r.status).sort(), [303, 409]);
+  assert.equal(f.store.applications.list("student-a", "demo-02").length, 1);
+});
+
+test("P13 corrections preserve original dates and evidence, reversing a mistaken Applied restores the draft", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const v1 = sampleVersion(f.directory);
+  const v2 = sampleVersion(f.directory);
+  const { post, read, path } = await track(f, a);
+  assert.equal((await post(change("Preparing", 1, { date: "2026-08-02", version: v1 }))).status, 303);
+  assert.equal((await post(change("record-applied", 2, { date: "2026-08-05", version: v1 }))).status, 303);
+  assert.equal((await post(change("Interview", 3, { date: "2026-08-10" }))).status, 303);
+  const original = read().events;
+  const fix = change("correct", 4, { date: "2026-08-06", target: 3, version: v2, reason: "Used <second> file" });
+  assert.equal((await post({ ...fix, date: "2026-08-11" })).status, 422);
+  assert.equal((await post({ ...fix, date: "2026-08-01" })).status, 422);
+  assert.equal((await post({ ...fix, reason: "  " })).status, 422);
+  assert.equal((await post(fix)).status, 303);
+  assert.equal((await post(fix)).status, 303);
+  assert.deepEqual(read().current, { status: "Interview", date: "2026-08-10", appliedOn: "2026-08-06",
+    resume: { id: v2, revision: 2 } });
+  assert.equal((await post(change("undo", 5, { target: 5, reason: "Wrong target" }))).status, 422);
+  assert.equal((await post(change("undo", 5, { target: 4, reason: "Interview recorded early" }))).status, 303);
+  assert.equal(read().current.date, "2026-08-06");
+  assert.equal((await post(change("undo", 6, { target: 5, reason: "Never submitted" }))).status, 303);
+  assert.deepEqual(read().current, { status: "Preparing", date: "2026-08-02", appliedOn: null,
+    resume: { id: v1, revision: 1 } });
+  assert.deepEqual(read().events.slice(0, 4), original);
+  assert.equal(read().events.length, 7);
+  const html = await readPage(f.request, a, path);
+  assert.match(html, /Used &lt;second&gt; file/);
+  assert.match(html, /Correction to entry 3/);
+  assert.match(html, /Reversed entry 5/);
+  assert.doesNotMatch(html, /<second>/);
+});
+
+test("P13 validated transitions, dates, closed history and intentional new attempts", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const { post, path, id, read } = await track(f, a);
+  for (const action of ["Applied", "Assessment", "Interview", "Rejected", "Offer", "Saved"]) {
+    assert.equal((await post(change(action, 1))).status, 422);
+  }
+  for (const date of ["2026-02-30", "2026-08-16", "2026-07-31", "bad", ""]) {
+    assert.equal((await post(change("record-applied", 1, { version: "", date }))).status, 422);
+  }
+  assert.equal(read().revision, 1);
+  for (const [i, action] of ["record-applied", "Assessment", "Interview", "Offer"].entries()) {
+    const input = change(action, i + 1, { date: "2026-08-12", ...!i && { version: "" } });
+    assert.equal((await post(input)).status, 303);
+  }
+  const old = read();
+  assert.equal(old.current.status, "Offer");
+  assert.equal((await post(change("Rejected", 5))).status, 422);
+  const start = body => f.request(a, tracking("demo-01"), body);
+  assert.equal((await start(initial())).status, 409);
+  const second = change("retry", 5, { previous: id });
+  assert.equal((await start({ ...second, previous: "" })).status, 409);
+  assert.equal((await start({ ...second, date: "2026-08-11" })).status, 422);
+  const replies = await Promise.all([start(second), start({ ...second, request: randomUUID() })]);
+  assert.deepEqual(replies.map(r => r.status).sort(), [303, 409]);
+  const url = replies.find(r => r.status === 303).headers.get("location");
+  assert.notEqual(url, path);
+  assert.match(await readPage(f.request, a, path), /read-only/);
+  assert.equal((await post(change("undo", 5, { target: 5, reason: "Reopen" }))).status, 409);
+  assert.equal((await f.request(a, url, change("correct", 1,
+    { target: 1, date: "2026-08-01", reason: "Out of order" }))).status, 422);
+  assert.equal((await f.request(a, url, change("Withdrawn", 1))).status, 303);
+  const rows = f.store.applications.list("student-a");
+  assert.deepEqual(rows.map(r => [r.attempt, r.current.status, r.current.appliedOn]),
+    [[2, "Withdrawn", null], [1, "Offer", "2026-08-12"]]);
+  assert.deepEqual(read(), old);
+  const other = await track(f, a, "demo-02");
+  assert.equal((await other.post(change("record-applied", 1, { version: "" }))).status, 303);
+  assert.equal((await other.post(change("Rejected", 2))).status, 303);
+  assert.equal(other.read().current.appliedOn, "2026-08-15");
+});
+
+test("P13 session owners cannot read or mutate another history, source job or résumé revision", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const b = await f.login("student-b");
+  const privateJob = await f.submit(a, { ...sample, title: "Private research role" });
+  const own = await track(f, a, privateJob.id);
+  const v1 = sampleVersion(f.directory);
+  const otherVersion = sampleVersion(f.directory, "student-b");
+  const snapshot = own.read();
+  const body = change("record-applied", 1, { version: v1 });
+  for (const url of [tracking(privateJob.id), own.path]) {
+    for (const verb of ["GET", "HEAD", "POST"]) {
+      const result = await f.request(b, url, verb === "POST" ? body : undefined, undefined, verb);
+      assert.equal(result.status, 404);
+      assert.doesNotMatch(await result.text(), /Private research role/);
+    }
+  }
+  assert.equal((await own.post({ ...body, version: otherVersion })).status, 404);
+  assert.deepEqual(own.read(), snapshot);
+  const request = initial();
+  const shared = tracking("demo-01");
+  const left = await f.request(a, shared, request);
+  const right = await f.request(b, shared, request);
+  assert.equal(left.status, 303);
+  assert.equal(right.status, 303);
+  assert.notEqual(receiptId(left), receiptId(right));
+  const other = right.headers.get("location");
+  assert.equal((await f.request(b, other, body)).status, 404);
+  assert.equal((await f.request(b, other, { ...body, version: otherVersion })).status, 303);
+  for (const url of [tracker, tracker + "?view=board", other]) {
+    const html = await readPage(f.request, b, url);
+    assert.doesNotMatch(html, /Private research role/);
+    assert.ok(!html.includes(v1) && !html.includes(own.id));
+  }
+  assert.deepEqual(own.read(), snapshot);
+  assert.equal(f.store.applications.read("student-b", own.id), undefined);
+  assert.equal(f.store.applications.read("student-a", receiptId(left)).current.appliedOn, null);
+});
+
+test("P13 a failed history insert rolls back creation, updates and receipts, allowing the same retry", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const file = join(f.directory, "jobs", "imports.sqlite");
+  const first = await track(f, a);
+  const original = first.read();
+  const start = initial();
+  const stage = change("record-applied", 1, { version: "" });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TRIGGER fail_event BEFORE INSERT ON application_events BEGIN SELECT RAISE(ABORT, 'synthetic error'); END");
+    const failed = await first.post(stage);
+    assert.equal(failed.status, 503);
+    assert.doesNotMatch(await failed.text(), /synthetic error|imports.sqlite/);
+    assert.equal((await f.request(a, tracking("demo-02"), start)).status, 503);
+    assert.equal(f.store.applications.list("student-a").length, 1);
+    assert.deepEqual(first.read(), original);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM application_events").get().n, 1);
+    db.exec("DROP TRIGGER fail_event");
+    assert.equal((await f.request(a, tracking("demo-02"), start)).status, 303);
+    assert.equal((await first.post(stage)).status, 303);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM application_events").get().n, 3);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally {
+    db.close();
+  }
+});
+
+test("P13 rejects forged form fields, malformed receipts, expired sessions, bad origins and production access", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const { path, read, post } = await track(f, a);
+  const body = change("record-applied", 1, { version: "" });
+  for (const edits of [{ request: "bad" }, { revision: "01" }, { owner: "student-b" }, { job: "demo-02" },
+    { status: "Applied" }, { appliedOn: "2026-08-05" }, { version: ["wrong"], action: "Interview" }]) {
+    assert.equal((await post({ ...body, ...edits })).status, 400);
+  }
+  assert.equal((await f.request(a, path, new URLSearchParams([...Object.entries(body), ["action", "Offer"]]))).status, 400);
+  assert.equal((await f.request(a, path, body, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(a, path, body, null)).status, 403);
+  assert.equal((await f.request(a, tracker + "?view=board&view=table")).status, 400);
+  assert.equal((await f.request(a, tracker + "?owner=student-b")).status, 400);
+  assert.equal((await f.request(a, path + "?override=yes", body)).status, 400);
+  assert.equal((await f.request(a, path, { ...body, request: "a".repeat(6000) })).status, 413);
+  assert.equal((await f.request(null, tracker)).headers.get("location"), "/sign-in?returnTo=%2Fjobs%2Fapplications");
+  f.advance(31);
+  assert.equal((await f.request(a, path)).status, 303);
+  assert.equal((await post(body)).status, 401);
+  assert.equal(read().revision, 1);
+  const prod = await fixture(t, "production");
+  assert.equal((await prod.request(null, tracker)).status, 404);
+  assert.equal((await prod.request(null, path, body)).status, 404);
   assert.deepEqual(readdirSync(prod.directory), []);
 });

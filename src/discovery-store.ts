@@ -3,6 +3,7 @@ import { demoJobs } from "./demo-jobs.ts";
 import { matches, pageSize, type Filters, type Opportunity, type Results } from "./discovery.ts";
 
 export interface DiscoveryStore {
+  bookmarks(owner: string): Opportunity[];
   search(owner: string, filters: Filters, today: string): Results;
   opportunity(owner: string, id: string): Opportunity | undefined;
   setSaved(owner: string, id: string, saved: boolean): boolean;
@@ -52,6 +53,13 @@ function decode(row: Record<string, unknown>): Opportunity {
 
 export function localDiscovery(run: <T>(fn: (db: DatabaseSync) => T) => T, now: () => number): DiscoveryStore {
   return {
+    bookmarks(owner) {
+      return run(db => {
+        prepare(db, now);
+        return db.prepare(select + " WHERE s.saved_at IS NOT NULL ORDER BY s.saved_at DESC, v.id")
+          .all({ owner }).map(decode);
+      });
+    },
     search(owner, filters, today) {
       return run(db => {
         prepare(db, now);
