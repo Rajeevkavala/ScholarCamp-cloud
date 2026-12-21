@@ -5,8 +5,10 @@ import { fields, validate, type Listing } from "./job.ts";
 import { jobForm, jobPage } from "./job-page.ts";
 import { discoveryRoutes } from "./discovery-routes.ts";
 import { utcDay } from "./discovery.ts";
+import { coverageRoutes } from "./coverage-routes.ts";
+import type { VersionStore } from "./version-store.ts";
 
-export function jobRoutes(store: JobStore, now: () => number) {
+export function jobRoutes(store: JobStore, versions: VersionStore, now: () => number) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const keys = new Set<string>(fields);
   router.use((_req, res, next) => {
@@ -18,6 +20,7 @@ export function jobRoutes(store: JobStore, now: () => number) {
     next();
   });
   router.use("/discover", discoveryRoutes(store, now));
+  router.use("/:job/coverage", coverageRoutes(store, versions));
   router.get("/", (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(404);
     res.send(jobForm(store.list(res.locals.owner)));

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { privateDatabase } from "./private-database.ts";
 import { digest, identity, submitted, type Listing } from "./job.ts";
 import { localDiscovery, type DiscoveryStore } from "./discovery-store.ts";
+import { localCoverage, type CoverageStore } from "./coverage-store.ts";
 
 export type JobSummary = {
   id: string; title: string; employer: string; location: string; postingId: string; importedAt: string;
@@ -13,7 +14,7 @@ export type Job = {
   evidence: { submittedAt: string; raw: Listing }[];
   related: JobSummary[];
 };
-export interface JobStore extends DiscoveryStore {
+export interface JobStore extends DiscoveryStore, CoverageStore {
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
   read(owner: string, id: string): Job | undefined;
@@ -47,6 +48,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
 
   return {
     ...localDiscovery(run, now),
+    ...localCoverage(run),
     import(owner, listing, raw) {
       const { role, key, method } = identity(listing);
       return run(db => {

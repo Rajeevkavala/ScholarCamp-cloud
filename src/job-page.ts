@@ -120,6 +120,7 @@ export function jobPage(job: Job, outcome?: string) {
   return page("Job details", `
     <a href="/jobs">← Import a job</a> · <a href="/jobs#imports">Your imports</a>
     · <a href="/jobs/discover/${job.id}">View opportunity and save</a>
+    · <a href="/jobs/${job.id}/coverage">Check ATS keyword coverage</a>
     ${notice ? `<p role="status" tabindex="-1" autofocus>${notice}</p>` : ""}
     <p class="role"><strong>${escape(job.listing.title)}</strong> · ${escape(job.listing.employer)}</p>
     <div class="layout">

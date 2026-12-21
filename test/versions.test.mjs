@@ -10,6 +10,8 @@ import { createApp } from "../src/server.ts";
 import { localVersions } from "../src/version-store.ts";
 import { localProfiles } from "../src/profile-store.ts";
 import { localResumes } from "../src/resume-store.ts";
+import { localJobs } from "../src/job-store.ts";
+import { analyze, reviewTerms, rubric } from "../src/coverage.ts";
 
 const editor = "/resumes/editor";
 const version = id => editor + "/versions/" + id;
@@ -30,8 +32,8 @@ async function fixture(t, mode = "development") {
   });
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
-  const request = (cookie, path = editor, body, source = origin) => fetch(origin + path, {
-    method: body ? "POST" : "GET", redirect: "manual",
+  const request = (cookie, path = editor, body, source = origin, method = body ? "POST" : "GET") => fetch(origin + path, {
+    method, redirect: "manual",
     headers: { connection: "close", ...cookie && { cookie }, ...body && { origin: source } },
     body: body instanceof FormData ? body : body && new URLSearchParams(body),
   });
@@ -316,4 +318,222 @@ test("P07 production does not serve version exports", async t => {
   const { request, directory } = await fixture(t, "production");
   assert.equal((await request(null, exportPath("unknown"))).status, 404);
   assert.deepEqual(readdirSync(directory), []);
+});
+
+const coverage = id => "/jobs/" + id + "/coverage";
+const demo = coverage("demo-01");
+const terms = { required: "Java, JavaScript, C++, SQL, sql", preferred: "" };
+const part = (name, text, hidden = false) => ({ name, text, hidden, evidence: [] });
+
+async function saveVersion(f, cookie, edits) {
+  const body = { ...(await f.open(cookie)).data, ...edits };
+  assert.equal((await f.request(cookie, editor, body)).status, 303);
+  return (await f.open(cookie)).data.base;
+}
+
+async function importJob(f, cookie, values = {}) {
+  const res = await f.request(cookie, "/jobs", {
+    title: "Example role", employer: "Sample & Co", description: "Build a synthetic catalogue.", ...values,
+  });
+  assert.equal(res.status, 303);
+  return res.headers.get("location").split("?")[0].split("/")[2];
+}
+
+async function readCoverage(f, cookie, path) {
+  const res = await f.request(cookie, path);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("referrer-policy"), "same-origin");
+  assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+  return res.text();
+}
+
+async function confirmReview(f, cookie, path, values) {
+  const res = await f.request(cookie, path, { base: "", ...terms, ...values });
+  assert.equal(res.status, 303);
+  const target = res.headers.get("location");
+  assert.ok(target.startsWith(path + "/"));
+  assert.match(target, /\/[a-f0-9-]{36}\?version=[a-f0-9-]{36}/);
+  return target;
+}
+
+test("P10 literal boundaries, aliases, unique terms and independent denominators", () => {
+  const groups = reviewTerms({ ...terms, preferred: "Structured Query Language, JS, C#, NodeJS" });
+  assert.deepEqual(groups, { required: ["Java", "JavaScript", "C++", "SQL"], preferred: ["C#", "Node.js"] });
+  const input = [part("Skills", "JavaScript SQL SQL SQL"), part("Projects", "MySQL\nUsed SQL and C sharp.")];
+  const result = analyze(input, groups);
+  assert.equal(result.required.percent, 50);
+  assert.equal(result.required.total, 4);
+  assert.deepEqual(result.required.missing, ["Java", "C++"]);
+  assert.equal(result.preferred.percent, 50);
+  assert.deepEqual(result.preferred.missing, ["Node.js"]);
+  assert.deepEqual(result.required.matches[1], { term: "SQL", hits: [
+    { section: "Skills", line: 1, text: "SQL" }, { section: "Projects", line: 2, text: "SQL" },
+  ] });
+  assert.deepEqual(analyze(input, groups), result);
+  const negative = analyze([part("Skills", "Javanese Java17 MySQL NoSQL Node.js XC++ C+++ C#x C##")], groups);
+  assert.equal(negative.required.percent, 0);
+  assert.deepEqual(negative.preferred.missing, ["C#"]);
+  const aliases = analyze([part("Skills", "JS, C plus plus, structured   query language, JAVA. C# / NodeJS")], groups);
+  assert.equal(aliases.required.percent, 100);
+  assert.equal(aliases.preferred.percent, 100);
+  assert.equal(analyze([part("Projects", "C++ and C#")],
+    reviewTerms({ required: "C, C++, C#", preferred: "" })).required.percent, 67);
+  const punctuation = reviewTerms({ required: "a.b, test(1)", preferred: "" });
+  assert.equal(analyze([part("Skills", "axb test1")], punctuation).required.percent, 0);
+});
+
+test("P10 empty evidence stays unscored and optional formatting checks have no weight", () => {
+  const groups = reviewTerms(terms);
+  const blank = [part("Links", "https://example.invalid/Java"), part("Skills", "SQL", true),
+    part("Projects", "https://example.invalid/SQL")];
+  for (const draft of [[], blank, [part("Education", "   ")]]) {
+    const result = analyze(draft, groups);
+    assert.equal(result.required.percent, null);
+    assert.deepEqual(result.required.missing, []);
+  }
+  const visible = { ...part("Skills", "JavaScript SQL"), evidence: [{ value: "Java", profile: 1 }] };
+  const plain = analyze([...blank, visible], groups);
+  assert.equal(plain.required.percent, 50);
+  assert.equal(plain.preferred.percent, null);
+  const risky = analyze([...blank, visible, part("Experience", "Table\trow\n" + "x".repeat(181))], groups);
+  assert.deepEqual(risky.required, plain.required);
+  assert.equal(risky.risks.length, 3);
+  assert.equal(analyze([part("Skills", "SQL")], reviewTerms({ required: "", preferred: "SQL" })).required.percent, null);
+});
+
+test("P10 selected immutable versions share a review and rubric across corrections and reloads", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const v1 = await saveVersion(f, a, { Skills: "JavaScript SQL SQL", Projects: "Catalogue & <demo>",
+    Experience: "Java hidden note", hideExperience: "yes" });
+  const v2 = await saveVersion(f, a, { Projects: "Catalogue & <demo>\nTested a Java service" });
+  const job = await importJob(f, a, { requiredSkills: "SQL, Java", preferredSkills: "C++",
+    graduation: "Eligible in 2027", experience: "0" });
+  const jobs = localJobs(f.directory);
+  const original = jobs.read("student-a", job);
+  const history = f.store.list("student-a");
+  const path = coverage(job);
+  const start = await readCoverage(f, a, path);
+  assert.match(start, /SQL, Java/);
+  assert.match(start, /Required terms/);
+  const first = await confirmReview(f, a, path, { version: v1 });
+  const one = await readCoverage(f, a, first);
+  assert.match(one, /Résumé V1/);
+  assert.match(one, /50%<\/strong>\s*<span>2 of 4 matched/);
+  assert.match(one, /Preferred terms<\/h3><p>Insufficient evidence · Unscored/);
+  assert.match(one, /Skills, line 1/);
+  assert.match(one, /Catalogue &amp; &lt;demo&gt;/);
+  assert.doesNotMatch(one, /Java hidden note|Tested a Java service|<demo>/);
+  assert.match(one, /eligibility remain uncertain/);
+  assert.ok(one.includes(version(v1)));
+  const head = jobs.review("student-a", job);
+  assert.equal(head.revision, 1);
+  assert.equal(head.rubric, rubric);
+  assert.equal(head.source.requiredSkills, "SQL, Java");
+  assert.equal(head.terms.required, terms.required);
+  assert.equal(await confirmReview(f, a, path, { version: v1 }), first);
+  const pair = await confirmReview(f, a, path, { version: v1, compare: v2, base: head.id });
+  assert.equal(pair, first + "&compare=" + v2);
+  const both = await readCoverage(f, a, pair);
+  assert.match(both, /Job review R1 · Rubric SC-ATS-1/);
+  assert.match(both, /New matches · Java</);
+  assert.match(both, /Preferred<\/strong> ·\s*No change in matches/);
+  assert.match(both, /75%<\/strong>\s*<span>3 of 4 matched/);
+  assert.match(both, /Projects, line 2/);
+  assert.equal(both.match(/2 of 4 matched/g).length, 1);
+  assert.equal(both.match(/No distinct terms in this list/g).length, 2);
+  const second = await confirmReview(f, a, path, {
+    version: v1, base: head.id, required: "SQL", preferred: "Java",
+  });
+  assert.match(await readCoverage(f, a, second), /Job review R2 · Rubric SC-ATS-1/);
+  assert.equal((await f.request(a, path, { ...terms, base: head.id, version: v2 })).status, 409);
+  assert.equal(jobs.review("student-a", job).revision, 2);
+  assert.equal(await readCoverage(f, a, first), one);
+  assert.equal(await readCoverage(f, a, pair), both);
+  assert.deepEqual(jobs.read("student-a", job), original);
+  assert.deepEqual(f.store.list("student-a"), history);
+});
+
+test("P10 jobs without terms request more input, with validation before any revision", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const job = await importJob(f, a);
+  const path = coverage(job);
+  const empty = await readCoverage(f, a, path);
+  assert.match(empty, /Save a résumé version first/);
+  assert.match(empty, /Insufficient evidence. Add required or preferred terms/);
+  const version = await saveVersion(f, a, { Links: "https://example.invalid/SQL" });
+  const form = { version, base: "", required: "", preferred: "" };
+  for (const changes of [{}, { required: ",\n," }, { required: "x".repeat(65) },
+    { required: Array.from({ length: 41 }, (_, i) => "term" + i).join(",") },
+    { required: "<b>Java</b>" }, { preferred: "SQL", compare: version }]) {
+    const res = await f.request(a, path, { ...form, ...changes });
+    assert.equal(res.status, 422);
+    const html = await res.text();
+    assert.match(html, /role="alert"/);
+    assert.doesNotMatch(html, /<b>Java|<strong>0%/);
+  }
+  assert.equal(localJobs(f.directory).review("student-a", job), undefined);
+  const report = await confirmReview(f, a, path, { version, required: "", preferred: "SQL" });
+  const output = await readCoverage(f, a, report);
+  assert.match(output, /Insufficient evidence. Save a version with readable text/);
+  assert.doesNotMatch(output, /<strong>0%/);
+});
+
+test("P10 owners cannot read or use copied versions, reviews or private jobs", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const b = await f.login("student-b");
+  const left = await saveVersion(f, a, { Skills: "Java, PrivateA" });
+  const right = await saveVersion(f, b, { Skills: "SQL, PrivateB" });
+  const path = coverage(await importJob(f, a));
+  const report = await confirmReview(f, a, demo, { version: left, required: "PrivateA" });
+  const jobs = localJobs(f.directory);
+  const saved = jobs.review("student-a", "demo-01");
+  const form = { base: "", version: right, ...terms };
+  for (const url of [path, report, report.replace(left, right), report.replace("demo-01", "demo-02")]) {
+    for (const method of ["GET", "HEAD"]) {
+      const res = await f.request(b, url, undefined, undefined, method);
+      assert.equal(res.status, 404);
+      assert.doesNotMatch(await res.text(), /PrivateA/);
+    }
+  }
+  for (const [url, input] of [[path, form], [demo, { version: left }], [demo, { compare: left }],
+    [demo, { base: saved.id }]]) {
+    assert.equal((await f.request(b, url, { ...form, ...input })).status, 404);
+  }
+  assert.equal(jobs.review("student-b", "demo-01"), undefined);
+  assert.doesNotMatch(await readCoverage(f, b, demo), /PrivateA/);
+  const second = await confirmReview(f, b, demo, { version: right, required: "SQL" });
+  assert.doesNotMatch(await readCoverage(f, b, second), /PrivateA/);
+  assert.equal((await f.request(a, report + "&compare=" + right)).status, 404);
+  assert.equal((await f.request(a, report.replace("demo-01", "demo-02"))).status, 404);
+  assert.deepEqual(jobs.review("student-a", "demo-01"), saved);
+});
+
+test("P10 enforces session, origin, fixed rubric and production gates", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const version = await saveVersion(f, a, { Skills: "SQL" });
+  const form = { version, base: "", ...terms };
+  assert.equal((await f.request(null, demo, form)).status, 401);
+  assert.equal((await f.request(a, demo, form, "https://example.invalid")).status, 403);
+  for (const extra of [{ owner: "student-b" }, { rubric: "other" }, { returnTo: "//example.invalid" }]) {
+    assert.equal((await f.request(a, demo, { ...form, ...extra })).status, 400);
+  }
+  assert.equal((await f.request(a, demo, { ...form, required: "x".repeat(34000) })).status, 413);
+  assert.equal(localJobs(f.directory).review("student-a", "demo-01"), undefined);
+  const report = await confirmReview(f, a, demo, { version });
+  for (const query of ["&version=" + version, "&compare=" + version, "&rubric=other", "&owner=student-b"]) {
+    assert.equal((await f.request(a, report + query)).status, 400);
+  }
+  f.expire();
+  assert.equal((await f.request(a, report)).status, 303);
+  assert.equal((await f.request(a, demo, form)).status, 401);
+  const prod = await fixture(t, "production");
+  assert.equal((await prod.request(null, demo)).status, 404);
+  assert.equal((await prod.request(null, demo, form)).status, 404);
+  assert.equal((await prod.request(null, report)).status, 404);
+  assert.deepEqual(readdirSync(prod.directory), []);
 });

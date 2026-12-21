@@ -37,7 +37,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
-  router.use("/jobs", auth.requireOwner, jobRoutes(jobs, now));
+  router.use("/jobs", auth.requireOwner, jobRoutes(jobs, versions, now));
   router.use("/resumes/editor", auth.requireOwner, editorRoutes(versions, profiles, resumes));
   router.use("/resumes", auth.requireOwner, resumeRoutes(resumes, profiles));
   const profile = profileHandlers(profiles);
