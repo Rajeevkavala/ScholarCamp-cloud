@@ -1,10 +1,15 @@
 import { reviewTerms, termKey, termPattern, type Groups } from "./coverage.ts";
-import type { Listing } from "./job.ts";
+import { digest, type Listing } from "./job.ts";
 import type { facts } from "./profile.ts";
 
 export const rules = "SC-RULES-1";
 export const rubric = "SC-FIT-1";
 export const threshold = 40;
+
+// Same revision check for the report link, explicit recording and dashboard.
+export function fitBasis(owner: string, job: string, revision: string, review?: string, profile?: number) {
+  return digest([owner, job, revision, review, profile, rules, rubric]);
+}
 
 type Profile = ReturnType<typeof facts>;
 type Check = { label: string; status: "Met" | "Unmet" | "Unknown"; evidence: string };

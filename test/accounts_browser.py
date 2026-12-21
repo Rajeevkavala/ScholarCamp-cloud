@@ -1,10 +1,11 @@
 """Optional keyboard smoke. Requires Python Playwright and Chromium."""
 
-import os
 from shutil import which
-from subprocess import Popen, PIPE
+from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
+
+from demo_server import server
 
 
 def journey(page, base):
@@ -33,24 +34,23 @@ def journey(page, base):
     enter()
     expect(page).to_have_url(base + "/account")
     expect(page.get_by_role("heading", name="Welcome, Student A")).to_be_visible()
-    tab("link", "← ScholarCamp home")
-    tab("link", "Open or resume your profile")
-    tab("link", "Upload or download a résumé")
-    tab("link", "Import a job")
-    tab("link", "Find opportunities")
-    tab("link", "Application tracker")
-    tab("button", "Mark as read")
+    def dashboard_tabs(action):
+        tab("link", "← ScholarCamp home")
+        tab("button", "Sign out")
+        for name in ("Start profile", "Open or resume your profile", "Open résumé editor", "View saved jobs",
+                     "View assessments", "View submissions", "View deadlines", "Upload or download a résumé",
+                     "Import a job", "Find opportunities", "Application tracker"):
+            tab("link", name)
+        tab("button", action)
+
+    dashboard_tabs("Mark as read")
     enter()
     expect(page).to_have_url(base + "/account?record=note-a")
     page.reload()
     expect(page.get_by_text("Status Read", exact=True)).to_be_visible()
+    dashboard_tabs("Mark as unread")
+    page.reload()
     tab("link", "← ScholarCamp home")
-    tab("link", "Open or resume your profile")
-    tab("link", "Upload or download a résumé")
-    tab("link", "Import a job")
-    tab("link", "Find opportunities")
-    tab("link", "Application tracker")
-    tab("button", "Mark as unread")
     tab("button", "Sign out")
     enter()
     expect(page).to_have_url(base + "/")
@@ -68,15 +68,9 @@ with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=which("chromium") or which("chromium-browser"))
     print("Chromium", browser.version)
     for width, height in [(1280, 800), (360, 800)]:
-        env = dict(os.environ, NODE_ENV="development", SCHOLARCAMP_DEMO_ACCOUNTS="1", PORT="0")
-        with Popen(["node", "src/server.ts"], env=env, stdout=PIPE, text=True) as server:
-            try:
-                base = server.stdout.readline().strip().removeprefix("ScholarCamp is listening at ")
-                assert base.startswith("http://127.0.0.1:")
-                page = browser.new_page(viewport={"width": width, "height": height})
-                journey(page, base)
-                page.close()
-                print(f"{width}x{height} passed")
-            finally:
-                server.terminate()
+        with TemporaryDirectory() as directory, server(directory) as base:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            journey(page, base)
+            page.close()
+            print(f"{width}x{height} passed")
     browser.close()

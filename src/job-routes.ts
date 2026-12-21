@@ -1,7 +1,7 @@
-import express, { type ErrorRequestHandler } from "express";
+import express, { type ErrorRequestHandler, type RequestHandler } from "express";
 import { isDeepStrictEqual } from "node:util";
 import { rubric as termsRubric, sourceOf } from "./coverage.ts";
-import { rubric, rules } from "./fit.ts";
+import { evaluateFit, fitBasis } from "./fit.ts";
 import { fitPage } from "./fit-page.ts";
 import type { ProfileStore } from "./profile-store.ts";
 import { page } from "./account-pages.ts";
@@ -34,16 +34,21 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
   router.route("/:job/coverage/:review/tailor/:version").get(tailor)
     .post(express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit: 4 }), tailor);
   router.use("/:job/coverage", coverageRoutes(store, versions));
-  router.get("/:job/fit", (req, res) => {
+  const fit: RequestHandler = (req, res) => {
     const { owner } = res.locals;
+    const job = req.params.job;
+    const record = req.method === "POST";
+    if (typeof job !== "string") return res.sendStatus(404);
+    if (record && (Object.keys(req.query).length || !req.body || Object.keys(req.body).length !== 1 ||
+        typeof req.body.basis !== "string" || !/^[a-f0-9]{64}$/.test(req.body.basis))) return res.sendStatus(400);
     const { review, basis } = req.query;
     if (Object.keys(req.query).some(k => k !== "review" && k !== "basis") ||
         (review !== undefined && (typeof review !== "string" || !review)) ||
         (basis !== undefined && (typeof basis !== "string" || !/^[a-f0-9]{64}$/.test(basis)))) {
       return res.sendStatus(400);
     }
-    const item = store.opportunity(owner, req.params.job);
-    if (!item || (review && !store.review(owner, item.id, review))) return res.sendStatus(404);
+    const item = store.opportunity(owner, job);
+    if (!item || (record && !item.importedAt) || (review && !store.review(owner, item.id, review))) return res.sendStatus(404);
     const latest = store.review(owner, item.id);
     if (latest && (latest.rubric !== termsRubric || !isDeepStrictEqual(latest.source, sourceOf(item.listing)))) {
       return res.status(409).send(page("Check the job terms", `<p role="alert">The terms no longer match this listing or rubric.</p>
@@ -52,13 +57,23 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
     const profile = profiles.confirmed(owner);
     const revision = digest(item.listing);
     // A freshness check only. Identity and every source come from the session and stores.
-    const current = digest([owner, item.id, revision, latest?.id, profile?.revision, rules, rubric]);
-    if ((review && review !== latest?.id) || (basis && basis !== current)) {
+    const current = fitBasis(owner, item.id, revision, latest?.id, profile?.revision);
+    if ((review && review !== latest?.id) || (basis && basis !== current) || (record && req.body.basis !== current)) {
       return res.status(409).send(page("Fit inputs changed", `<p role="alert">These revisions are no longer current.</p>
         <a href="/jobs/${item.id}/fit">Recalculate with latest details</a>`));
     }
+    if (record) {
+      if (evaluateFit(item.listing, profile?.facts, latest?.groups).percentage === null) {
+        return res.status(422).send(page("Insufficient evidence", `<p role="alert">This check needs more confirmed evidence.</p>
+          <a href="/jobs/${item.id}/fit">Review fit inputs</a>`));
+      }
+      if (!store.recordFit(owner, item.id, current)) return res.sendStatus(404);
+      return res.redirect(303, "/account/assessed");
+    }
     res.send(fitPage(item, revision, profile, latest, current));
-  });
+  };
+  router.get("/:job/fit", fit);
+  router.post("/:job/fit/record", express.urlencoded({ extended: false, inflate: false, limit: "1kb", parameterLimit: 2 }), fit);
   router.get("/", (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(404);
     res.send(jobForm(store.list(res.locals.owner)));

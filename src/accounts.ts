@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
 import session from "express-session";
-import { accountPage, signInPage } from "./account-pages.ts";
+import { signInPage } from "./account-pages.ts";
+import { dashboard } from "./dashboard.ts";
+import { accountPage, listPage, unavailable } from "./dashboard-page.ts";
 import { destination, sessions } from "./session.ts";
 import { profileHandlers } from "./profile-routes.ts";
 import type { ProfileStore } from "./profile-store.ts";
@@ -60,12 +63,20 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
   });
   router.post("/sign-out", auth.end);
 
+  const refresh = readFileSync(new URL("./dashboard-refresh.js", import.meta.url), "utf8");
+  router.get("/account/refresh.js", auth.requireOwner, (_req, res) =>
+    res.set("X-Content-Type-Options", "nosniff").type("js").send(refresh));
   router.route("/account").get(auth.requireOwner, account).post(auth.requireOwner, account);
+  router.get("/account/:list", auth.requireOwner, account);
   function account(req: Request, res: Response) {
     // Resolve by session owner first. A supplied ID can only narrow that lookup.
-    const student = students.get(res.locals.owner);
+    const { owner } = res.locals;
+    const student = students.get(owner);
     const record = req.query.record;
-    if (!student || (record !== undefined && record !== student.record)) {
+    const list = req.params.list;
+    if (list !== undefined && list !== "applications" && list !== "assessed" && list !== "deadlines") return res.sendStatus(404);
+    if (!student || Object.keys(req.query).some(k => k !== "record" || list !== undefined) ||
+        (record !== undefined && record !== student.record)) {
       return res.sendStatus(404);
     }
     if (req.method === "POST") {
@@ -76,7 +87,16 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
       student.read = status === "read";
       return res.redirect(303, `/account?record=${student.record}`);
     }
-    res.send(accountPage(student));
+    res.set({
+      "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+      "Referrer-Policy": "same-origin",
+    });
+    try {
+      const data = dashboard(owner, now(), { profiles, resumes, versions, jobs });
+      res.send(list ? listPage(list, data) : accountPage(student, data));
+    } catch {
+      res.status(503).send(unavailable(list ? "/account/" + list : "/account"));
+    }
   }
 
   const onError: ErrorRequestHandler = (error, _req, res, _next) => {

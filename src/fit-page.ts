@@ -91,7 +91,14 @@ export function fitPage(item: Opportunity, revision: string, profile: ReturnType
         <strong>${c.score === null ? `${c.inactive ? "Excluded" : "Unknown"} · weight ${c.weight}`
           : `${points(c.weight * c.score)} / ${c.weight} pts`}</strong></div>`).join("")}
     </section>
-    <nav><a href="${path}/fit?basis=${basis}">Check these revisions</a>
+    ${item.importedAt && percentage !== null ? `<form class="panel" method="post" action="${path}/fit/record">
+      <input type="hidden" name="basis" value="${basis}">
+      <h2>Keep this assessment</h2>
+      <p>Count this job once on your dashboard, regardless of the score. You can assess it again when your details change.</p>
+      <button>Record fit assessment</button></form>`
+      : `<p class="hint">${item.importedAt ? "A fit estimate needs enough confirmed evidence before you can record it."
+        : "Example jobs are for practice. Only imported jobs can count as assessed matches."}</p>`}
+    <nav><a href="/account">← Back to account</a><a href="${path}/fit?basis=${basis}">Check these revisions</a>
       <a href="${path}/fit">Recalculate with latest details</a></nav>
     <p class="hint">Drafts and résumé text are excluded. Confirm profile edits before recalculating.
       The latest job term review replaces the original skill lists here.</p>`, css);
