@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Welcome to ScholarCamp</title>
+    <style>
+      body {
+        margin: auto;
+        width: min(88%, 70rem);
+        background: #fbf9f2;
+        color: #163d34;
+        font: 1rem/1.6 system-ui, sans-serif;
+      }
+      header, .brand, a { display: flex; align-items: center; gap: .5rem; }
+      header {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        padding: 1.25rem 0;
+        border-bottom: 1px solid #cfd8cb;
+      }
+      .brand { font-size: 1.25rem; font-weight: 750; letter-spacing: -.04em; }
+      a { min-height: 44px; color: inherit; font-size: .875rem; text-underline-offset: .25em; }
+      a:focus-visible { outline: 3px solid #a53d11; outline-offset: 4px; }
+      main {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        align-items: center;
+        gap: 5%;
+        min-height: calc(100svh - 7rem);
+      }
+      small {
+        color: #9a421c;
+        font-weight: 700;
+        letter-spacing: .15em;
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: .22em 0 .35em;
+        font: 400 clamp(2.6rem, 6.4vw, 5.25rem)/1.08 Georgia, serif;
+        letter-spacing: -.055em;
+        overflow-wrap: anywhere;
+      }
+      em { display: block; color: #19705a; }
+      p { margin: 0; max-width: 41ch; font-size: clamp(1rem, 1.5vw, 1.25rem); color: #405b52; }
+      main svg { width: 100%; }
+      @media (max-width: 52rem) {
+        main { grid-template-columns: 1fr; min-height: auto; gap: 2rem; padding: 3rem 0; }
+        h1 { font-size: min(12vw, 4.5rem); }
+        main svg { max-width: 26rem; justify-self: center; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="currentColor">
+          <circle cx="25" cy="10" r="7" fill="#ef8548"/>
+          <path d="M1 11Q11 10 17 16V32Q10 26 1 27ZM35 11Q25 10 19 16V32Q26 26 35 27Z"/>
+        </svg>
+        ScholarCamp
+      </div>
+      <a href="/health">Service health</a>
+    </header>
+    <main>
+      <div>
+        <small>Early preview</small>
+        <h1>Welcome to <em>ScholarCamp</em></h1>
+        <p>We’re building a workspace for students and freshers in India to prepare résumés, compare jobs and track applications.</p>
+      </div>
+      <svg aria-hidden="true" viewBox="0 0 480 480">
+        <defs>
+          <clipPath id="arch"><path d="M10 460V250a230 230 0 0 1 460 0V460Z"/></clipPath>
+          <path id="pine" d="M0 0L-13 38H-8L-22 73H-14L-30 112H-4V133H4V112H30L14 73H22L8 38H13Z"/>
+        </defs>
+        <g clip-path="url(#arch)">
+          <path fill="#f6e6c6" d="M0 0H480V480H0Z"/>
+          <circle cx="293" cy="157" r="68" fill="#f69454"/>
+          <path fill="none" stroke="#294d41" stroke-width="3" stroke-linecap="round"
+                d="M143 122q10 0 16 8q6-11 16-12m-7-15q8 0 12 6q4-9 13-9m-1 41q6 0 10 5q3-7 11-8"/>
+          <path fill="#a6c0ab" d="M0 255L86 178L116 203L153 163L290 303L378 222L448 190L480 214V480H0Z"/>
+          <path fill="#589783" d="M0 245L78 274L166 237L222 270L358 150L480 260V480H0Z"/>
+          <path fill="#fff4db" d="M295 206L358 150L404 191L368 177L353 194L349 179Z"/>
+          <path fill="#2b735e" d="M0 259Q129 249 277 337Q375 255 480 246V480H0Z"/>
+          <g fill="#195445">
+            <use href="#pine" transform="translate(374 252) scale(.6)"/>
+            <use href="#pine" transform="translate(413 185)"/>
+            <use href="#pine" transform="translate(456 228) scale(.75)"/>
+          </g>
+          <path fill="#98ba71" d="M0 409Q265 319 480 283V480H0Z"/>
+          <path fill="#f8dfaa" d="M283 324Q381 331 257 364T295 470H413Q155 402 286 369T283 324"/>
+          <path fill="#174f42" d="M0 355Q134 357 279 480H0ZM480 387Q400 395 345 480H480Z"/>
+          <g fill="#123e35">
+            <use href="#pine" transform="translate(100 247)"/>
+            <use href="#pine" transform="translate(46 158) scale(1.7)"/>
+          </g>
+          <path fill="#db622e" d="M113 375L163 294H219L267 375Z"/>
+          <path fill="#ffb559" d="M113 375L163 294L212 375Z"/>
+          <path fill="#173f34" d="M141 375L163 326L179 375Z"/>
+        </g>
+      </svg>
+    </main>
+  </body>
+</html>
