@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler } from "express";
 import { page } from "./account-pages.ts";
 import { edits, formKeys, fromConfirmed, problems, stamp } from "./draft.ts";
 import { comparisonPage, editorPage, versionPage } from "./editor-page.ts";
+import { exportPage } from "./export-page.ts";
 import type { ProfileStore } from "./profile-store.ts";
 import type { ResumeStore } from "./resume-store.ts";
 import type { VersionStore } from "./version-store.ts";
@@ -62,6 +63,17 @@ export function editorRoutes(store: VersionStore, profiles: ProfileStore, resume
     const version = store.read(owner, req.params.id);
     if (!version) return res.sendStatus(404);
     res.send(versionPage(version, store.list(owner)[0]));
+  });
+
+  router.get("/versions/:id/export", (req, res) => {
+    const version = store.read(res.locals.owner, req.params.id);
+    if (!version) return res.sendStatus(404);
+    const style = req.query.style ?? "simple";
+    if ((style !== "simple" && style !== "compact") || Object.keys(req.query).some(key => key !== "style")) {
+      return res.status(400).send(failure("Choose the simple or compact export style."));
+    }
+    res.set({ "Referrer-Policy": "no-referrer", "X-DNS-Prefetch-Control": "off" });
+    res.send(exportPage(version, style));
   });
 
   router.post("/versions/:id/restore",

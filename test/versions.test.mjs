@@ -238,3 +238,82 @@ test("production never mounts the editor or creates history", async t => {
   assert.equal((await request(null, editor, { base: "" })).status, 404);
   assert.deepEqual(readdirSync(directory), []);
 });
+
+const exportPath = id => version(id) + "/export";
+
+test("P07 both appearances export the selected snapshot without newer edits, hidden text or source notes", async t => {
+  const { login, request, open, store } = await fixture(t);
+  const a = await login();
+  await request(a, "/profile", { revision: 0, intent: "confirm", projects: "Private source detail" });
+  const input = {
+    ...(await open(a)).data, Education: "Example College · 2023 - 2027",
+    Projects: "V1 reading room\n• Checked loan dates", Skills: "Java", hideSkills: "yes",
+    Links: "https://example.invalid/a?one=1&two=2", order: "Projects,Education,Links,Experience,Certificates,Skills",
+  };
+  assert.equal((await request(a, editor, input)).status, 303);
+  const first = (await open(a)).data;
+  assert.equal((await request(a, editor, { ...first, Projects: "Different V2 project" })).status, 303);
+  const before = store.list("student-a");
+  const snapshot = store.read("student-a", first.base);
+  const page = await (await request(a, version(first.base))).text();
+  assert.ok(page.includes(exportPath(first.base)));
+  for (const style of ["simple", "compact"]) {
+    const res = await request(a, exportPath(first.base) + "?style=" + style);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("x-dns-prefetch-control"), "off");
+    const html = await res.text();
+    assert.match(html, /Print \/ Save as PDF/);
+    assert.ok(html.includes(`<article class="${style}"`));
+    assert.match(html, /Projects<\/h2>[\s\S]*V1 reading room[\s\S]*• Checked loan dates[\s\S]*Education<\/h2>[\s\S]*2023 - 2027[\s\S]*Links<\/h2>/);
+    assert.match(html, /href="https:\/\/example.invalid\/a\?one=1&amp;two=2"/);
+    assert.doesNotMatch(html, /Different V2 project|Private source detail|Java|Skills|Experience|Certificates/);
+  }
+  assert.deepEqual(store.list("student-a"), before);
+  assert.deepEqual(store.read("student-a", first.base), snapshot);
+});
+
+test("P07 copied export URLs, including compact and HEAD, require the owning session", async t => {
+  const { login, request, open, store, expire } = await fixture(t);
+  const a = await login();
+  const b = await login("student-b");
+  for (const cookie of [a, b]) {
+    await request(cookie, editor, { ...(await open(cookie)).data, Education: "Synthetic private detail" });
+  }
+  const path = exportPath((await open(a)).data.base);
+  const snapshot = store.list("student-a");
+  for (const url of [path, path + "?style=compact", path + "?owner=student-a"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const res = await request(b, url, undefined, undefined, method);
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.doesNotMatch(await res.text(), /Synthetic private detail/);
+    }
+  }
+  assert.equal((await request(null, path)).status, 303);
+  assert.equal((await request(a, exportPath("unknown"))).status, 404);
+  expire();
+  assert.equal((await request(a, path)).status, 303);
+  assert.deepEqual(store.list("student-a"), snapshot);
+});
+
+test("P07 export escapes saved text and rejects style or version overrides", async t => {
+  const { login, request, open } = await fixture(t);
+  const a = await login();
+  await request(a, editor, { ...(await open(a)).data, Projects: '<example> & "notes"\nExample: plain text' });
+  const path = exportPath((await open(a)).data.base);
+  const html = await (await request(a, path)).text();
+  assert.match(html, /&lt;example&gt; &amp; &quot;notes&quot;/);
+  assert.doesNotMatch(html, /<example>|href="example:/i);
+  for (const query of ["style=other", "style=compact&style=simple", "version=2", "owner=student-b"]) {
+    assert.equal((await request(a, path + "?" + query)).status, 400);
+  }
+  assert.equal((await request(a, path, { style: "compact" })).status, 404);
+});
+
+test("P07 production does not serve version exports", async t => {
+  const { request, directory } = await fixture(t, "production");
+  assert.equal((await request(null, exportPath("unknown"))).status, 404);
+  assert.deepEqual(readdirSync(directory), []);
+});

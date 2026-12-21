@@ -173,7 +173,8 @@ function detail(part: Part) {
 
 export function versionPage(version: Version, head: VersionInfo) {
   return page(`Résumé V${version.revision}`, `<nav><a href="${root}">← Editor</a>
-    <a href="${root}#history">Version history</a></nav>
+    <a href="${root}#history">Version history</a>
+    <a href="${root}/versions/${version.id}/export">Export V${version.revision} on A4</a></nav>
     ${version.id === head.id ? "<p>This is your latest version.</p>" : `
       <form method="post" action="${root}/versions/${version.id}/restore">
         <input type="hidden" name="base" value="${head.id}">
