@@ -1,17 +1,47 @@
 """Small original synthetic documents, generated locally in memory."""
 
 import io
+import secrets
 import sys
+from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from pypdf import PdfWriter
 
 
-def pdf():
+LINES = [
+    "Education: B.Tech 2027",
+    "Projects: Library inventory",
+    "Skills: Java, SQL",
+    "Experience: Summer intern, date uncertain",
+]
+
+
+def sample_pdf(variant):
+    from reportlab.pdfgen.canvas import Canvas
+
+    stream = io.BytesIO()
+    canvas = Canvas(stream, invariant=True)
+    if variant == "image":
+        from PIL import Image
+        canvas.drawInlineImage(Image.new("RGB", (2, 2), "white"), 10, 10, 300, 300)
+    else:
+        for index, line in enumerate(LINES):
+            canvas.drawString(65, 750 - index * 30, line)
+    canvas.save()
+    return stream.getvalue()
+
+
+def pdf(variant="pdf"):
     stream = io.BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=595, height=842)
     writer.add_metadata({"/Title": "Synthetic student resume"})
+    if variant == "encrypted":
+        writer.encrypt(secrets.token_hex(16))
+    if variant == "long-pdf":
+        for _ in range(20):
+            writer.add_blank_page(width=595, height=842)
     writer.write(stream)
     return stream.getvalue()
 
@@ -30,6 +60,12 @@ def docx(variant="docx"):
     body = b"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:body><w:p><w:r><w:t>Synthetic student, Java project</w:t></w:r></w:p></w:body>
     </w:document>"""
+    if variant in ("facts-docx", "long-docx", "malformed"):
+        lines = LINES if variant != "long-docx" else [f"Example project number {i}" for i in range(3000)]
+        paragraphs = "".join(f"<w:p><w:r><w:t>{escape(line)}</w:t></w:r></w:p>" for line in lines)
+        body = body[:body.index(b"<w:p>")] + paragraphs.encode() + b"</w:body></w:document>"
+        if variant == "malformed":
+            body = body[:-20]
     if variant == "other-type":
         types = types.replace(b"wordprocessingml.document.main", b"spreadsheetml.sheet.main")
     if variant == "other-target":
@@ -46,4 +82,10 @@ def docx(variant="docx"):
 
 if __name__ == "__main__":
     variant = sys.argv[1]
-    sys.stdout.buffer.write(pdf() if variant == "pdf" else docx(variant))
+    if variant in ("facts-pdf", "image"):
+        result = sample_pdf(variant)
+    elif variant in ("pdf", "long-pdf", "encrypted"):
+        result = pdf(variant)
+    else:
+        result = docx(variant)
+    sys.stdout.buffer.write(result)

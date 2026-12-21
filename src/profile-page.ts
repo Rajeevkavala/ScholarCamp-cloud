@@ -1,4 +1,4 @@
-import { page } from "./account-pages.ts";
+import { escape, page } from "./account-pages.ts";
 import { choices, completeness, labels, limit, multiline, type Errors, type Field } from "./profile.ts";
 import type { Snapshot } from "./profile-store.ts";
 
@@ -26,11 +26,6 @@ const styles = `
     fieldset { padding: .75rem; }
   }
 `;
-
-function escape(value: string) {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
-}
 
 export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
   const { raw, revision, confirmed } = snapshot;

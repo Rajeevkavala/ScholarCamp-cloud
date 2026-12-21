@@ -1,3 +1,8 @@
+export function escape(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
 // Callers supply trusted markup and must escape any editable values.
 export function page(title: string, content: string, styles = "") {
   return `<!doctype html>

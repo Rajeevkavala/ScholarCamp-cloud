@@ -32,7 +32,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
-  router.use("/resumes", auth.requireOwner, resumeRoutes(resumes));
+  router.use("/resumes", auth.requireOwner, resumeRoutes(resumes, profiles));
   const profile = profileHandlers(profiles);
   router.route("/profile")
     .get(auth.requireOwner, profile.read)

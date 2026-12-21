@@ -1,4 +1,4 @@
-import { page } from "./account-pages.ts";
+import { escape, page } from "./account-pages.ts";
 import { maxBytes, type Resume } from "./resume-store.ts";
 
 const styles = `
@@ -15,10 +15,6 @@ const styles = `
   button:disabled { opacity: .7; }
 `;
 
-function displayName(name: string) {
-  return name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 export function resumePage(rows: Resume[] | undefined, error?: string, saved = false) {
   return page("Your résumés", `
     <p><a href="/account">← Back to account</a></p>
@@ -31,14 +27,18 @@ export function resumePage(rows: Resume[] | undefined, error?: string, saved = f
       <button>${error ? "Retry upload" : "Upload résumé"}</button>
       <div role="status">${saved ? "Original saved. Parsing is pending." : ""}</div>
     </form>
+    <p><a href="/resumes/manual/review">Enter text manually</a> if a file is unavailable or unsupported.</p>
+    <p><a href="/resumes/facts">View confirmed résumé facts</a></p>
     <h2>Saved originals</h2>
-    <p>Parsing is off. You can download your original files below.</p>
+    <p>Choose a file to review. Text extraction runs locally when you request it.</p>
     ${!rows ? '<p>List unavailable. <a href="/resumes">Reload your list</a></p>'
       : rows.length ? `<ul>${rows.map(row => `<li>
-      <strong><bdi>${displayName(row.name)}</bdi></strong>
+      <strong><bdi>${escape(row.name)}</bdi></strong>
       <span>${row.format.toUpperCase()} · ${row.size} bytes · <time datetime="${row.created}">${row.created.slice(0, 10)}</time></span>
-      <span>Parsing ${row.status}</span>
-      <a href="/resumes/${row.id}">Download <bdi>${displayName(row.name)}</bdi></a>
+      <span>${row.status === "pending" ? "Parsing pending" : row.status === "confirmed" ? "Review complete"
+        : row.status === "ready" ? "Ready for review" : "Manual entry or retry needed"}</span>
+      <a href="/resumes/${row.id}/review">Review <bdi>${escape(row.name)}</bdi></a><br>
+      <a href="/resumes/${row.id}">Download <bdi>${escape(row.name)}</bdi></a>
     </li>`).join("")}</ul>` : "<p>No résumés saved yet.</p>"}
     <script>
       const form = document.querySelector("form");

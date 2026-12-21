@@ -214,3 +214,199 @@ test("production has no intake, private downloads or storage side effects", asyn
   assert.equal((await request(null, "/resumes/unknown")).status, 404);
   assert.deepEqual(readdirSync(directory), []);
 });
+
+const form = fields => new URLSearchParams(fields);
+const reviewPath = id => "/resumes/" + id + "/review";
+const extract = (version = 0) => form({ action: "extract", version });
+const paste = (text, version = 0) => form({ action: "manual", version, text });
+const decisions = {
+  action: "confirm", version: 1, profile: 0,
+  choice0: "accept", value0: "B.Tech 2027",
+  choice1: "accept", value1: "Library inventory app",
+  choice2: "accept", value2: "Java",
+  choice3: "reject", value3: "SQL",
+  choice4: "accept", value4: "Summer intern, date uncertain",
+};
+
+test("P05 equivalent originals yield literal evidence, atomic corrections and unique confirmed facts", async t => {
+  const { request, save, login, store, directory } = await fixture(t);
+  const a = await login("student-a");
+  const results = [];
+  for (const [fmt, type] of [["pdf", pdfType], ["docx", docxType]]) {
+    const bytes = generate("facts-" + fmt);
+    const id = await save(a, upload(bytes, "Student." + fmt, type));
+    const path = reviewPath(id);
+    assert.equal((await request(a, path, extract())).status, 303);
+    const current = () => localResumes(directory).review("student-a", id);
+    const draft = current();
+    assert.equal(draft.review.source, fmt);
+    assert.equal(draft.review.state, "ready");
+    assert.deepEqual(draft.review.entries.map(e => [e.section, e.line, e.value]), [
+      ["Education", 1, "B.Tech 2027"], ["Projects", 2, "Library inventory"],
+      ["Skills", 3, "Java"], ["Skills", 3, "SQL"], ["Experience", 4, "Summer intern, date uncertain"],
+    ]);
+    assert.equal((await request(a, path, extract(1))).status, 303);
+    assert.deepEqual(current(), draft);
+    assert.equal((await request(a, path, form({ ...decisions, choice2: "" }))).status, 422);
+    assert.deepEqual(current(), draft);
+    const page = await request(a, path);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    const html = await page.text();
+    assert.match(html, /Line 3/);
+    assert.match(html, /Dates are uncertain/);
+    assert.equal((await request(a, path, form(decisions))).status, 303);
+    const saved = current();
+    assert.equal(saved.version, 2);
+    assert.equal(saved.review.state, "confirmed");
+    assert.deepEqual(saved.review.entries.map(e => e.value),
+      ["B.Tech 2027", "Library inventory app", "Java", "Summer intern, date uncertain"]);
+    assert.equal(saved.review.entries[1].corrected, true);
+    assert.equal(saved.review.entries[1].excerpt, "Projects: Library inventory");
+    assert.doesNotMatch(JSON.stringify(saved), /SQL/);
+    results.push(saved.review.entries);
+    for (const body of [form(decisions), paste("Skills: Other", 2), extract(2)]) {
+      assert.equal((await request(a, path, body)).status, 303);
+      assert.deepEqual(current(), saved);
+    }
+    assert.equal(store.writeReview("student-a", id, 2, draft.review), false);
+    assert.deepEqual(Buffer.from(await (await request(a, "/resumes/" + id)).arrayBuffer()), bytes);
+  }
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(store.confirmedReviews("student-a").length, 2);
+  const facts = await (await request(a, "/resumes/facts")).text();
+  assert.equal(facts.match(/<li>/g).length, 4);
+  assert.match(facts, /Library inventory app/);
+  assert.match(facts, /PDF · Line 2/);
+  assert.match(facts, /DOCX · Line 2/);
+  assert.doesNotMatch(facts, /SQL/);
+});
+
+test("P05 conflicting manual data requires a fresh explicit choice and is never overwritten", async t => {
+  const { login, request, save, store } = await fixture(t);
+  const a = await login("student-a");
+  const id = await save(a, upload(generate("facts-pdf")));
+  const path = reviewPath(id);
+  await request(a, path, extract());
+  const manual = form({ revision: 0, intent: "confirm", degree: "B.Sc", noExperience: "yes" });
+  assert.equal((await request(a, "/profile", manual)).status, 303);
+  const before = await (await request(a, "/profile")).text();
+  assert.equal((await request(a, path, form(decisions))).status, 409);
+  const review = await (await request(a, path)).text();
+  assert.match(review, /B.Sc/);
+  assert.match(review, /No work experience yet/);
+  assert.match(review, /Accept separately/);
+  assert.equal((await request(a, path, form({ ...decisions, profile: 1 }))).status, 422);
+  assert.equal(store.confirmedReviews("student-a").length, 0);
+  const resolution = { ...decisions, profile: 1, choice0: "include", choice4: "keep" };
+  assert.equal((await request(a, path, form(resolution))).status, 303);
+  const saved = store.review("student-a", id).review;
+  assert.equal(saved.profileRevision, 1);
+  assert.deepEqual(saved.entries.map(e => e.section), ["Education", "Projects", "Skills"]);
+  assert.equal(await (await request(a, "/profile")).text(), before);
+});
+
+test("P05 blank, image-only, malformed, over-budget and unrecognized inputs offer private fallback", async t => {
+  const { login, request, save, store } = await fixture(t);
+  const a = await login("student-a");
+  for (const [kind, type, state] of [
+    ["pdf", pdfType, "empty"], ["image", pdfType, "empty"], ["malformed", docxType, "invalid"],
+    ["long-pdf", pdfType, "limit"], ["long-docx", docxType, "limit"], ["docx", docxType, "unrecognized"],
+  ]) {
+    const bytes = generate(kind);
+    const id = await save(a, upload(bytes, type === pdfType ? "a.pdf" : "a.docx", type));
+    const path = reviewPath(id);
+    assert.equal((await request(a, path, extract())).status, 303);
+    assert.equal(store.review("student-a", id).review.state, state);
+    const html = await (await request(a, path)).text();
+    assert.match(html, /Retry extraction/);
+    assert.match(html, /Review pasted text/);
+    assert.equal((await request(a, path, paste("Skills: Java", 1))).status, 303);
+    assert.equal((await request(a, path, extract(1))).status, 409);
+    assert.equal((await request(a, path, form({
+      action: "confirm", profile: 0, version: 2, choice0: "accept", value0: "Java",
+    }))).status, 303);
+    const reviewed = store.review("student-a", id).review;
+    assert.equal(reviewed.source, "manual");
+    assert.equal(reviewed.entries[0].excerpt, "Skills: Java");
+    assert.deepEqual(Buffer.from(store.download("student-a", id).bytes), bytes);
+  }
+});
+
+test("P05 encrypted PDF fails intake and cannot reach extraction via the manual form", async t => {
+  const { request, login, store } = await fixture(t);
+  const a = await login("student-a");
+  const bytes = generate("encrypted");
+  const response = await request(a, "/resumes", upload(bytes));
+  assert.equal(response.status, 422);
+  const html = await response.text();
+  assert.match(html, /Encrypted documents cannot be uploaded/);
+  assert.match(html, /Enter text manually/);
+  assert.deepEqual(store.list("student-a"), []);
+  const path = reviewPath("manual");
+  assert.equal((await request(a, path, extract())).status, 404);
+  assert.equal((await request(a, path, upload(bytes))).status, 415);
+  const { inspectResume } = await import("../src/resume-worker.ts");
+  assert.deepEqual(await inspectResume("pdf", bytes, "extract"), { result: "encrypted" });
+  assert.deepEqual(store.confirmedReviews("student-a"), []);
+});
+
+test("P05 pasted evidence stays inert and bounded, with no guessed missing sections", async t => {
+  const { request, login, store } = await fixture(t);
+  const a = await login("student-a");
+  const start = reviewPath("manual");
+  assert.equal((await request(a, start, paste("a".repeat(230000)))).status, 413);
+  const first = await request(a, start, paste("a".repeat(65537)));
+  assert.equal(first.status, 303);
+  const path = first.headers.get("location");
+  assert.match(path, /^\/resumes\/paste-[a-f0-9-]{36}\/review$/);
+  const id = path.split("/")[2];
+  assert.equal(store.review("student-a", id).review.state, "limit");
+  const text = 'Projects: <sample> & "practice"\n\nSkills: Java, java';
+  assert.equal((await request(a, path, paste(text, 1))).status, 303);
+  const html = await (await request(a, path)).text();
+  assert.match(html, /&lt;sample&gt; &amp; &quot;practice&quot;/);
+  assert.doesNotMatch(html, /<sample>/);
+  assert.match(html, /Unknown sections — Education, Experience/);
+  assert.equal(store.review("student-a", id).review.entries.length, 2);
+  const decision = { action: "confirm", profile: 0, version: 2, choice0: "accept",
+    value0: "Library & <demo>", choice1: "reject" };
+  assert.equal((await request(a, path, form({ ...decision, excerpt: "Other" }))).status, 400);
+  assert.equal((await request(a, path, form(decision))).status, 303);
+  const result = await (await request(a, path)).text();
+  assert.match(result, /Library &amp; &lt;demo&gt;/);
+  assert.doesNotMatch(result, /<demo>|Java/);
+  const b = await login("student-b");
+  assert.equal((await request(b, path)).status, 404);
+  assert.equal((await request(b, path, paste("Skills: Other"))).status, 404);
+  const second = await request(a, start, paste("Skills: Java"));
+  assert.equal(second.status, 303);
+  assert.notEqual(second.headers.get("location"), path);
+  assert.equal(await (await request(a, path)).text(), result);
+});
+
+test("P05 copied IDs, foreign origins, expired sessions and forged evidence cannot read or decide", async t => {
+  const { request, login, save, expire, store } = await fixture(t);
+  const a = await login("student-a");
+  const b = await login("student-b");
+  const id = await save(a, upload(generate("facts-pdf")));
+  const path = reviewPath(id);
+  await request(a, path, extract());
+  const before = store.review("student-a", id);
+  for (const body of [undefined, extract(1), paste("Skills: Java", 1), form(decisions)]) {
+    const denied = await request(b, path, body);
+    assert.equal(denied.status, 404);
+    assert.doesNotMatch(await denied.text(), /B.Tech|Java/);
+  }
+  assert.equal(store.review("student-b", id), undefined);
+  assert.equal(store.writeReview("student-b", id, 0, before.review), false);
+  assert.equal((await request(null, path, extract())).status, 401);
+  assert.equal((await request(a, path, form(decisions), "http://example.invalid")).status, 403);
+  assert.equal((await request(a, path, form({ ...decisions, owner: "student-b" }))).status, 400);
+  assert.deepEqual(store.review("student-a", id), before);
+  await request(a, path, form(decisions));
+  assert.doesNotMatch(await (await request(b, "/resumes/facts")).text(), /B.Tech|Java/);
+  assert.equal((await request(b, path)).status, 404);
+  expire();
+  assert.equal((await request(a, path)).status, 303);
+  assert.equal((await request(a, path, form(decisions))).status, 401);
+});
