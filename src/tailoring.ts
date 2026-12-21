@@ -2,7 +2,8 @@ import { coverageLine, termPattern, type Groups } from "./coverage.ts";
 import { textLimit, type Draft, type Name, type Part } from "./draft.ts";
 
 export const method = "SC-TAILOR-1";
-type Change = { id: string; label: string; reason: string; section?: Name };
+export type Highlight = { sourceLines: number[]; mode: "Local rules" | "Server test double" };
+type Change = { id: string; label: string; reason: string; section?: Name; highlight?: Highlight };
 type Claim = { section: Name; line: number; sourceLine: number; evidence: number };
 export type Tailoring = {
   method: string; source: string; sourceRevision: number;
@@ -27,13 +28,13 @@ function linesOf(part: Part, current: Part) {
   }
   return part.text.split("\n").map((text, i): Line => {
     const value = text.trim();
-    const index = allowed.get(value) ?? (part.name === "Projects" && value.startsWith("• ")
+    const index = allowed.get(value) ?? ((part.name === "Projects" || part.name === "Skills") && value.startsWith("• ")
       ? allowed.get(value.slice(2).trim()) : undefined);
     return { text, sourceLine: i + 1, evidence: index ?? -1 };
   });
 }
 
-export function plan(source: Draft, confirmed: Draft, groups: Groups) {
+export function plan(source: Draft, confirmed: Draft, groups: Groups, highlight?: Highlight) {
   const lines = new Map(source.map(p => [p.name, linesOf(p, confirmed.find(c => c.name === p.name)!)]));
   const gaps = source.flatMap(p => lines.get(p.name)!.filter(l => l.text.trim() && l.evidence < 0)
     .map(l => `${p.name}, line ${l.sourceLine}`));
@@ -72,6 +73,11 @@ export function plan(source: Draft, confirmed: Draft, groups: Groups) {
       reason: "Mark each project with a bullet so readers can scan the entries. All words and numbers stay intact." });
   }
 
+  if (highlight) {
+    changes.push({ id: "highlight", label: "Highlight selected skills", section: "Skills", highlight,
+      reason: highlight.mode + " · Put the selected confirmed skills first as bullets. Keep their exact wording." });
+  }
+
   function apply(accepted: string[]) {
     const claims: Claim[] = [];
     let position = 0;
@@ -79,7 +85,11 @@ export function plan(source: Draft, confirmed: Draft, groups: Groups) {
       const part = accepted.includes("order") && visible(original) ? rank[position++].part : original;
       const select = part === projects && accepted.includes("focus");
       const bullet = part === projects && accepted.includes("bullets");
-      const kept = select ? focused : lines.get(part.name)!;
+      let kept = select ? focused : lines.get(part.name)!;
+      if (part.name === "Skills" && highlight && accepted.includes("highlight")) {
+        const first = highlight.sourceLines.map(n => ({ ...kept[n - 1], text: "• " + kept[n - 1].text }));
+        kept = [...first, ...kept.filter(line => !highlight.sourceLines.includes(line.sourceLine))];
+      }
       const evidence = select ? kept.map(l => part.evidence[l.evidence]) : part.evidence;
       const text = kept.map((line, i) => {
         if (!line.text.trim()) return line.text;

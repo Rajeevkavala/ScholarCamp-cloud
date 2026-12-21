@@ -14,10 +14,11 @@ import { coverageRoutes } from "./coverage-routes.ts";
 import type { VersionStore } from "./version-store.ts";
 import type { ResumeStore } from "./resume-store.ts";
 import { tailoringHandler } from "./tailoring-route.ts";
+import type { DraftAdapter } from "./drafting.ts";
 import { applicationRoutes } from "./application-routes.ts";
 
 export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore,
-  resumes: ResumeStore, now: () => number) {
+  resumes: ResumeStore, now: () => number, testDraft?: DraftAdapter) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const keys = new Set<string>(fields);
   router.use((_req, res, next) => {
@@ -30,9 +31,13 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
   });
   router.use("/discover", discoveryRoutes(store, now));
   router.use("/applications", applicationRoutes(store, versions, now));
-  const tailor = tailoringHandler(store, versions, profiles, resumes);
-  router.route("/:job/coverage/:review/tailor/:version").get(tailor)
-    .post(express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit: 4 }), tailor);
+  const tailor = tailoringHandler(store, versions, profiles, resumes, now, testDraft);
+  const path = "/:job/coverage/:review/tailor/:version";
+  const parse = (parameterLimit: number) => express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit });
+  router.route(path).get(tailor.review).post(parse(4), tailor.review);
+  const choices = parse(19); // 16 visible checkboxes plus the review, state and intent
+  router.post(path + "/draft", choices, tailor.draft);
+  router.post(path + "/draft/local", choices, tailor.local);
   router.use("/:job/coverage", coverageRoutes(store, versions));
   const fit: RequestHandler = (req, res) => {
     const { owner } = res.locals;
