@@ -1,2 +1,3 @@
 node_modules/
 .scholarcamp-demo/
+__pycache__/

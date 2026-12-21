@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import express from "express";
 import { demoAccounts } from "./accounts.ts";
 import { localProfiles } from "./profile-store.ts";
+import { localResumes } from "./resume-store.ts";
 
 const welcome = readFileSync(new URL("./welcome.html", import.meta.url), "utf8");
 
@@ -20,7 +21,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now) 
   app.get("/", (_req, res) => res.send(home));
   app.get("/health", (_req, res) => res.json({ status: "ok" }));
   app.all(["/", "/health"], (_req, res) => res.set("Allow", "GET, HEAD").status(405).end());
-  if (demo) app.use(demoAccounts(now, localProfiles(env.SCHOLARCAMP_DEMO_DATA_DIR)));
+  if (demo) {
+    const directory = env.SCHOLARCAMP_DEMO_DATA_DIR;
+    app.use(demoAccounts(now, localProfiles(directory), localResumes(directory)));
+  }
   app.use((_req, res) => res.status(404).type("text").send("Not found"));
   return app;
 }

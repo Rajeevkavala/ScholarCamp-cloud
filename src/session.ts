@@ -12,7 +12,7 @@ const lifetime = 30 * 60 * 1000;
 
 // Allow only known protected destinations, never a caller-supplied host.
 export function destination(value: unknown) {
-  if (value === "/profile") return value;
+  if (value === "/profile" || value === "/resumes") return value;
   return typeof value === "string" && /^\/account(?:\?record=[a-z0-9-]{1,40})?$/.test(value)
     ? value : "/account";
 }

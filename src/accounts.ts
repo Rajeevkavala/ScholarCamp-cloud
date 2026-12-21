@@ -5,10 +5,12 @@ import { accountPage, signInPage } from "./account-pages.ts";
 import { destination, sessions } from "./session.ts";
 import { profileHandlers } from "./profile-routes.ts";
 import type { ProfileStore } from "./profile-store.ts";
+import type { ResumeStore } from "./resume-store.ts";
+import { resumeRoutes } from "./resume-routes.ts";
 
 // A single local, synthetic identity provider. Every app gets its own records,
 // session store and signing secret. None of these are a production data store.
-export function demoAccounts(now: () => number, profiles: ProfileStore) {
+export function demoAccounts(now: () => number, profiles: ProfileStore, resumes: ResumeStore) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
   const students = new Map([
@@ -25,11 +27,12 @@ export function demoAccounts(now: () => number, profiles: ProfileStore) {
     }
     if (req.method === "POST") {
       if (req.headers.origin !== `http://${host}`) return res.sendStatus(403);
-      if (!req.is("application/x-www-form-urlencoded")) return res.sendStatus(415);
+      if (req.path !== "/resumes" && !req.is("application/x-www-form-urlencoded")) return res.sendStatus(415);
     }
     next();
   });
   router.use(auth.middleware);
+  router.use("/resumes", auth.requireOwner, resumeRoutes(resumes));
   const profile = profileHandlers(profiles);
   router.route("/profile")
     .get(auth.requireOwner, profile.read)
