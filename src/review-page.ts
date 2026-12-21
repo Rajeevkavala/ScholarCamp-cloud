@@ -105,6 +105,7 @@ export function confirmedPage(records: { id: string; review: Review }[]) {
     }
   }
   return page("Confirmed résumé facts", `<a href="/resumes">← Your résumés</a>
+    <p><a href="/resumes/editor">Edit résumé and view versions</a></p>
     <p>These facts are separate from <a href="/profile">your manual profile</a>. Follow a source to check the evidence.</p>
     ${facts.size ? `<ul>${[...facts.values()].map(({ entry, sources }) => `<li>
       <strong>${entry.section}</strong> · <bdi>${escape(entry.value)}</bdi><br>${sources.join(" · ")}</li>`).join("")}</ul>`

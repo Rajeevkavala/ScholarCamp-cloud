@@ -29,6 +29,7 @@ export function resumePage(rows: Resume[] | undefined, error?: string, saved = f
     </form>
     <p><a href="/resumes/manual/review">Enter text manually</a> if a file is unavailable or unsupported.</p>
     <p><a href="/resumes/facts">View confirmed résumé facts</a></p>
+    <p><a href="/resumes/editor">Edit résumé and view versions</a></p>
     <h2>Saved originals</h2>
     <p>Choose a file to review. Text extraction runs locally when you request it.</p>
     ${!rows ? '<p>List unavailable. <a href="/resumes">Reload your list</a></p>'
