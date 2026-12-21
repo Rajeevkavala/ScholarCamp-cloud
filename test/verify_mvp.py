@@ -51,7 +51,7 @@ def gate(scratch):
     run(*INSTALL, cwd=checkout, env=env)
     for script in ("check", "test"):
         run("npm", "--offline", "--no-update-notifier", "run", script, cwd=checkout, env=env)
-    for name in ("dashboard-refresh.js", "discovery-status.js"):
+    for name in ("dashboard-refresh.js", "discovery-status.js", "letter-editor.js"):
         run("node", "--check", "src/" + name, cwd=checkout, env=env)
     run(python, "-B", "test/application_concurrency.py", cwd=checkout, env=env)
 

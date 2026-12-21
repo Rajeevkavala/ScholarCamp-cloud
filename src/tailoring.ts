@@ -17,7 +17,7 @@ const visible = (part: Part) => !part.hidden && !!part.text.trim();
 
 // An editor reference can outlive a rewrite. Require the complete value, in
 // this section, from both the pinned evidence and a still-confirmed source.
-function linesOf(part: Part, current: Part) {
+export function linesOf(part: Part, current: Part) {
   const allowed = new Map<string, number>();
   const key = (e: Part["evidence"][number]) => JSON.stringify("profile" in e
     ? ["profile", e.value.trim()] : [e.document, e.line, e.value.trim()]);

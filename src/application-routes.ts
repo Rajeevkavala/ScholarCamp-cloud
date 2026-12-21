@@ -68,7 +68,9 @@ export function applicationRoutes(jobs: JobStore, versions: VersionStore, now: (
     if (!attempt) return res.sendStatus(404);
     const related = store.list(owner, attempt.job.id);
     const choices = versions.list(owner).filter(v => !v.tailoredJob || v.tailoredJob === attempt.job.id);
-    res.send(attemptPage(attempt, related, choices, utcDay(now())));
+    const link = jobs.letters.link(owner, attempt.id);
+    const letter = link && jobs.letters.read(owner, attempt.job.id, link.letter);
+    res.send(attemptPage(attempt, related, choices, utcDay(now()), letter));
   });
 
   const write: RequestHandler = (req, res) => {

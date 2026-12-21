@@ -5,6 +5,7 @@ import { digest, identity, submitted, type Listing } from "./job.ts";
 import { localDiscovery, type DiscoveryStore } from "./discovery-store.ts";
 import { localCoverage, type CoverageStore } from "./coverage-store.ts";
 import { localApplications, type ApplicationStore } from "./application-store.ts";
+import { localLetters, type LetterStore } from "./letter-store.ts";
 
 export type JobSummary = {
   id: string; title: string; employer: string; location: string; postingId: string; importedAt: string;
@@ -17,6 +18,7 @@ export type Job = {
 };
 export interface JobStore extends DiscoveryStore, CoverageStore {
   applications: ApplicationStore;
+  letters: LetterStore;
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
   read(owner: string, id: string): Job | undefined;
@@ -53,6 +55,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
 
   return {
     applications: localApplications(run, now),
+    letters: localLetters(run, now),
     ...localDiscovery(run, now),
     ...localCoverage(run),
     import(owner, listing, raw) {

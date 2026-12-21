@@ -4,6 +4,8 @@ import { closed, effective, next, statuses, usesResume, type Attempt, type Event
   type JobSnapshot, type Row, type Step } from "./application.ts";
 import { styles } from "./job-page.ts";
 import type { VersionInfo } from "./version-store.ts";
+import type { Letter } from "./letter-store.ts";
+import { root as letters, saved } from "./letter-page.ts";
 
 export const root = "/jobs/applications";
 const css = styles + `
@@ -185,7 +187,7 @@ function timeline(row: Attempt, latest: boolean, versions: VersionInfo[], today:
         ${reason(`reversing ${last.step.status}`)}<button name="action" value="undo">Reverse ${last.step.status}</button></form></details>` : ""}</section>`;
 }
 
-export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[], today: string) {
+export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[], today: string, letter?: Letter) {
   const { job, current } = row;
   const latest = related[0].id === row.id;
   return page(`Application · Attempt ${row.attempt}`, `${views()}
@@ -193,7 +195,10 @@ export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[
     <section class="panel" aria-label="Current status"><h2>${escape(job.title)} · ${escape(job.employer)}</h2>
       <p aria-live="polite" aria-atomic="true">${stage(current.status)} · ${date(current.date)} · ${closed(current.status) ? "Closed" : "Active"}</p>
       <p>Applied date · ${current.appliedOn ? date(current.appliedOn) : "Not recorded"}<br>
-        Résumé · ${resume(current.resume)}</p></section>
+        Résumé · ${resume(current.resume)}</p>
+      ${letter ? `<p><a href="${saved(job.id, letter.id)}">Attached letter L${letter.number} · Résumé V${letter.revision}</a>
+        ${current.resume && current.resume.id !== letter.version ? " · Different résumé from the current selection" : ""}</p>` : ""}
+      ${closed(current.status) ? "" : `<a href="${letters(job.id)}?attempt=${row.id}">Cover letters for this attempt</a>`}</section>
     ${related.length > 1 ? `<nav aria-label="Attempts">${related.map(a => `<a href="${root}/${a.id}"${a.id === row.id ? ' aria-current="page"' : ""}>
       Attempt ${a.attempt} · ${a.current.status}</a>`).join("")}</nav>` : ""}
     <div class="layout"><div>

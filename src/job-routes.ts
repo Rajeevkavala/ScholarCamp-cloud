@@ -16,6 +16,7 @@ import type { ResumeStore } from "./resume-store.ts";
 import { tailoringHandler } from "./tailoring-route.ts";
 import type { DraftAdapter } from "./drafting.ts";
 import { applicationRoutes } from "./application-routes.ts";
+import { letterRoutes, letterScript } from "./letter-routes.ts";
 
 export function jobRoutes(store: JobStore, versions: VersionStore, profiles: ProfileStore,
   resumes: ResumeStore, now: () => number, testDraft?: DraftAdapter) {
@@ -31,6 +32,8 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
   });
   router.use("/discover", discoveryRoutes(store, now));
   router.use("/applications", applicationRoutes(store, versions, now));
+  router.get("/letter-editor.js", (_req, res) => res.set("X-Content-Type-Options", "nosniff").type("js").send(letterScript));
+  router.use("/:job/letters", letterRoutes(store, versions, profiles, resumes));
   const tailor = tailoringHandler(store, versions, profiles, resumes, now, testDraft);
   const path = "/:job/coverage/:review/tailor/:version";
   const parse = (parameterLimit: number) => express.urlencoded({ extended: false, inflate: false, limit: "2kb", parameterLimit });
