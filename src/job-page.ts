@@ -2,7 +2,7 @@ import { escape, page } from "./account-pages.ts";
 import type { Job, JobSummary } from "./job-store.ts";
 import { choices, fields, labels, limits, multiline, required, type Errors, type Field, type Listing } from "./job.ts";
 
-const styles = `
+export const styles = `
   body { width: min(92%, 66rem); overflow-wrap: anywhere; }
   main { padding: 2rem 0; }
   h2, legend { font: 1.5rem Georgia, serif; margin: 0; }
@@ -41,6 +41,9 @@ const hints: Partial<Listing> = {
   sourceUrl: "Optional. Use a public HTTP or HTTPS address. ScholarCamp never opens it.",
   postingId: "If the source gives a stable job ID, enter it with the source URL.",
   graduation: "Include eligible years, degrees or branches as stated.",
+  gradYear: "Only enter a single year explicitly listed as eligible. Keep complex rules above.",
+  experience: "Use 0 only when explicitly stated. Leave unknown requirements blank.",
+  postedOn: "Use YYYY-MM-DD only if the source states a date.",
   salary: "Use the full amount in the selected currency, for example 600000.",
   deadline: "Use YYYY-MM-DD. Leave unknown dates blank.",
 };
@@ -79,7 +82,7 @@ export function jobForm(rows: JobSummary[], raw: Partial<Listing> = {}, errors: 
 
   const invalid = fields.filter(key => errors[key]);
   return page("Import a job", `
-    <a href="/account">← Back to account</a> · <a href="#imports">Your imports (${rows.length})</a>
+    <a href="/account">← Back to account</a> · <a href="/jobs/discover">Find opportunities</a> · <a href="#imports">Your imports (${rows.length})</a>
     <p>Use synthetic listings only. Job title, employer and description are required.
       Leave other fields blank when unknown. All manual imports are unverified.</p>
     ${invalid.length ? `<div role="alert" tabindex="-1" autofocus><strong>Job not imported. Check these fields.</strong>
@@ -90,7 +93,10 @@ export function jobForm(rows: JobSummary[], raw: Partial<Listing> = {}, errors: 
           ${control("description")}${control("location")}</fieldset>
         <fieldset><legend>Source evidence</legend>${control("sourceUrl")}${control("postingId")}</fieldset>
         <fieldset><legend>Requirements</legend>${control("requiredSkills")}${control("preferredSkills")}
-          ${control("graduation")}</fieldset>
+          ${control("graduation")}${control("gradYear")}</fieldset>
+        <fieldset><legend>Role details</legend>
+          <div class="pair">${control("workMode")}${control("experience")}${control("fresher")}${control("internship")}</div>
+          ${control("postedOn")}</fieldset>
         <fieldset><legend>Pay and deadline</legend>${control("salary")}
           <div class="pair">${control("currency")}${control("period")}</div>${control("deadline")}</fieldset>
         <button>Import job</button>
@@ -113,6 +119,7 @@ export function jobPage(job: Job, outcome?: string) {
     : outcome === "imported" ? "Job imported. Review the listing and its source below." : "";
   return page("Job details", `
     <a href="/jobs">← Import a job</a> · <a href="/jobs#imports">Your imports</a>
+    · <a href="/jobs/discover/${job.id}">View opportunity and save</a>
     ${notice ? `<p role="status" tabindex="-1" autofocus>${notice}</p>` : ""}
     <p class="role"><strong>${escape(job.listing.title)}</strong> · ${escape(job.listing.employer)}</p>
     <div class="layout">

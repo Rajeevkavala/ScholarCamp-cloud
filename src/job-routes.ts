@@ -3,8 +3,10 @@ import { page } from "./account-pages.ts";
 import type { JobStore } from "./job-store.ts";
 import { fields, validate, type Listing } from "./job.ts";
 import { jobForm, jobPage } from "./job-page.ts";
+import { discoveryRoutes } from "./discovery-routes.ts";
+import { utcDay } from "./discovery.ts";
 
-export function jobRoutes(store: JobStore) {
+export function jobRoutes(store: JobStore, now: () => number) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const keys = new Set<string>(fields);
   router.use((_req, res, next) => {
@@ -15,18 +17,19 @@ export function jobRoutes(store: JobStore) {
     });
     next();
   });
+  router.use("/discover", discoveryRoutes(store, now));
   router.get("/", (req, res) => {
     if (Object.keys(req.query).length) return res.sendStatus(404);
     res.send(jobForm(store.list(res.locals.owner)));
   });
-  router.post("/", express.urlencoded({ extended: false, inflate: false, limit: "224kb", parameterLimit: 16 }),
+  router.post("/", express.urlencoded({ extended: false, inflate: false, limit: "224kb", parameterLimit: fields.length }),
     (req, res) => {
       const owner = res.locals.owner;
       const input = req.body;
       if (Object.keys(req.query).length || !input || Object.entries(input)
         .some(([key, value]) => !keys.has(key) || typeof value !== "string")) return res.sendStatus(400);
       const raw = Object.fromEntries(fields.map(key => [key, input[key] ?? ""])) as Listing;
-      const { job, errors } = validate(raw);
+      const { job, errors } = validate(raw, utcDay(now()));
       if (Object.keys(errors).length) {
         // Never echo a rejected address that might contain credentials.
         if (errors.sourceUrl) raw.sourceUrl = "";

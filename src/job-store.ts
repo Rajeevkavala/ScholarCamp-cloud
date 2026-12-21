@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { privateDatabase } from "./private-database.ts";
-import { digest, identity, type Listing } from "./job.ts";
+import { digest, identity, submitted, type Listing } from "./job.ts";
+import { localDiscovery, type DiscoveryStore } from "./discovery-store.ts";
 
 export type JobSummary = {
   id: string; title: string; employer: string; location: string; postingId: string; importedAt: string;
@@ -12,7 +13,7 @@ export type Job = {
   evidence: { submittedAt: string; raw: Listing }[];
   related: JobSummary[];
 };
-export interface JobStore {
+export interface JobStore extends DiscoveryStore {
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
   read(owner: string, id: string): Job | undefined;
@@ -45,6 +46,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
     json_extract(listing, '$.postingId') AS postingId, imported_at AS importedAt FROM jobs WHERE owner = ?`;
 
   return {
+    ...localDiscovery(run, now),
     import(owner, listing, raw) {
       const { role, key, method } = identity(listing);
       return run(db => {
@@ -61,7 +63,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
           // duplicating evidence on a retry of the same submitted form.
           db.prepare(`INSERT INTO evidence (owner, job_id, fingerprint, submitted_at, raw)
             VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner, job_id, fingerprint) DO NOTHING`)
-            .run(owner, id, digest(raw), timestamp, JSON.stringify(raw));
+            .run(owner, id, digest(submitted(raw)), timestamp, JSON.stringify(raw));
           db.exec("COMMIT");
           return { id, duplicate: !!prior };
         } catch (error) {
