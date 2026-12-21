@@ -5,6 +5,7 @@ import { demoAccounts } from "./accounts.ts";
 import { localProfiles } from "./profile-store.ts";
 import { localResumes } from "./resume-store.ts";
 import { localVersions } from "./version-store.ts";
+import { localJobs } from "./job-store.ts";
 
 const welcome = readFileSync(new URL("./welcome.html", import.meta.url), "utf8");
 
@@ -24,7 +25,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now) 
   app.all(["/", "/health"], (_req, res) => res.set("Allow", "GET, HEAD").status(405).end());
   if (demo) {
     const directory = env.SCHOLARCAMP_DEMO_DATA_DIR;
-    app.use(demoAccounts(now, localProfiles(directory), localResumes(directory), localVersions(directory)));
+    app.use(demoAccounts(now, localProfiles(directory), localResumes(directory), localVersions(directory),
+      localJobs(directory, now)));
   }
   app.use((_req, res) => res.status(404).type("text").send("Not found"));
   return app;

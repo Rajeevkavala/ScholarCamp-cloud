@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { privateDatabase } from "./private-database.ts";
 import type { Draft } from "./draft.ts";
 
 export type VersionInfo = {
@@ -15,21 +14,8 @@ export interface VersionStore {
 }
 
 export function localVersions(directory = ".scholarcamp-demo"): VersionStore {
-  const folder = join(directory, "versions");
-  const file = join(folder, "history.sqlite");
-
   function run<T>(operation: (db: DatabaseSync) => T): T {
-    mkdirSync(folder, { mode: 0o700, recursive: true });
-    const info = lstatSync(folder);
-    if (!info.isDirectory() || (info.mode & 0o077)) throw new Error("Private directory required");
-    const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || (stat.mode & 0o077)) throw new Error("Private storage required");
-    } finally {
-      closeSync(fd);
-    }
-    const db = new DatabaseSync(file);
+    const db = privateDatabase(directory, "versions", "history.sqlite");
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS versions (
         owner TEXT NOT NULL, id TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL,

@@ -62,6 +62,7 @@ export function accountPage(student: { label: string; record: string; read: bool
   return page(`Welcome, ${student.label}`, `
     <p><a href="/profile">Open or resume your profile</a></p>
     <p><a href="/resumes">Upload or download a résumé</a></p>
+    <p><a href="/jobs">Import a job</a></p>
     <h2>Your welcome note</h2>
     <p>Try changing this note’s status, then reload the page. The note resets on restart. Saved profiles stay on this computer.</p>
     <p>Status <strong>${student.read ? "Read" : "Unread"}</strong></p>

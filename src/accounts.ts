@@ -9,10 +9,13 @@ import type { ResumeStore } from "./resume-store.ts";
 import { resumeRoutes } from "./resume-routes.ts";
 import { editorRoutes } from "./editor-routes.ts";
 import type { VersionStore } from "./version-store.ts";
+import { jobRoutes } from "./job-routes.ts";
+import type { JobStore } from "./job-store.ts";
 
 // A single local, synthetic identity provider. Every app gets its own records,
 // session store and signing secret. None of these are a production data store.
-export function demoAccounts(now: () => number, profiles: ProfileStore, resumes: ResumeStore, versions: VersionStore) {
+export function demoAccounts(now: () => number, profiles: ProfileStore, resumes: ResumeStore,
+  versions: VersionStore, jobs: JobStore) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
   const students = new Map([
@@ -34,6 +37,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
+  router.use("/jobs", auth.requireOwner, jobRoutes(jobs));
   router.use("/resumes/editor", auth.requireOwner, editorRoutes(versions, profiles, resumes));
   router.use("/resumes", auth.requireOwner, resumeRoutes(resumes, profiles));
   const profile = profileHandlers(profiles);
