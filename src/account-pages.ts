@@ -1,6 +1,5 @@
-// Only fixed messages, allowlisted destinations and server-owned fixture values
-// enter these templates. No submitted account name is echoed to the browser.
-function page(title: string, content: string) {
+// Callers supply trusted markup and must escape any editable values.
+export function page(title: string, content: string, styles = "") {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -23,6 +22,7 @@ function page(title: string, content: string) {
     button:hover { background: #103f33; }
     button.secondary { background: transparent; }
     [role=alert] { border-left: .2rem solid #a53d11; padding-left: .75rem; }
+    ${styles}
   </style>
 </head>
 <body>
@@ -38,7 +38,7 @@ function page(title: string, content: string) {
 
 export function signInPage(target: string, message?: string) {
   return page("Sign in to ScholarCamp", `
-    <p>Choose a sample student to view a private welcome note. Registration, external sign-in and email recovery are disabled.</p>
+    <p>Choose a sample student to view their demo profile and welcome note. Registration, external sign-in and email recovery are disabled.</p>
     ${message ? `<p role="alert">${message}</p>` : ""}
     <form method="post" action="/sign-in">
       <input type="hidden" name="returnTo" value="${target}">
@@ -55,8 +55,9 @@ export function signInPage(target: string, message?: string) {
 
 export function accountPage(student: { label: string; record: string; read: boolean }) {
   return page(`Welcome, ${student.label}`, `
+    <p><a href="/profile">Open or resume your profile</a></p>
     <h2>Your welcome note</h2>
-    <p>Try changing this note’s status, then reload the page. Demo changes last until the server restarts.</p>
+    <p>Try changing this note’s status, then reload the page. The note resets on restart. Saved profiles stay on this computer.</p>
     <p>Status <strong>${student.read ? "Read" : "Unread"}</strong></p>
     <form method="post" action="/account?record=${student.record}">
       <button name="status" value="${student.read ? "unread" : "read"}">Mark as ${student.read ? "unread" : "read"}</button>

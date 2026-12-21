@@ -3,10 +3,12 @@ import express, { type ErrorRequestHandler, type Request, type Response } from "
 import session from "express-session";
 import { accountPage, signInPage } from "./account-pages.ts";
 import { destination, sessions } from "./session.ts";
+import { profileHandlers } from "./profile-routes.ts";
+import type { ProfileStore } from "./profile-store.ts";
 
 // A single local, synthetic identity provider. Every app gets its own records,
 // session store and signing secret. None of these are a production data store.
-export function demoAccounts(now: () => number) {
+export function demoAccounts(now: () => number, profiles: ProfileStore) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
   const students = new Map([
@@ -27,9 +29,13 @@ export function demoAccounts(now: () => number) {
     }
     next();
   });
-  router.use(express.urlencoded({ extended: false, limit: "1kb", parameterLimit: 5 }));
   router.use(auth.middleware);
+  const profile = profileHandlers(profiles);
+  router.route("/profile")
+    .get(auth.requireOwner, profile.read)
+    .post(auth.requireOwner, express.urlencoded({ extended: false, limit: "96kb", parameterLimit: 32 }), profile.save);
 
+  router.use(express.urlencoded({ extended: false, limit: "1kb", parameterLimit: 5 }));
   router.get("/sign-in", (req, res) => res.send(signInPage(destination(req.query.returnTo))));
   router.post("/sign-in", (req, res, next) => {
     const target = destination(req.body?.returnTo);

@@ -10,8 +10,9 @@ declare module "express-session" {
 const cookieName = "scholarcamp.sid";
 const lifetime = 30 * 60 * 1000;
 
-// Accept only this application's protected path and its single record selector.
+// Allow only known protected destinations, never a caller-supplied host.
 export function destination(value: unknown) {
+  if (value === "/profile") return value;
   return typeof value === "string" && /^\/account(?:\?record=[a-z0-9-]{1,40})?$/.test(value)
     ? value : "/account";
 }
