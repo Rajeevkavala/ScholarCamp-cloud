@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createApp } from "../src/server.ts";
 import { localProfiles } from "../src/profile-store.ts";
+import { localStudy } from "../src/study-store.ts";
 
 const student = {
   degree: "B.Tech", branch: "Computer Science", college: "Example College", year: "2027",
@@ -15,9 +16,9 @@ const student = {
   cities: "Hyderabad", mode: "Hybrid", availability: "July 2027",
 };
 
-async function fixture(t, mode = "development", flag = "1") {
+async function fixture(t, mode = "development", flag = "1", start = Date.now()) {
   const directory = mkdtempSync(join(tmpdir(), "scholarcamp-profile-"));
-  let now = Date.now();
+  let now = start;
   const app = createApp({
     NODE_ENV: mode, SCHOLARCAMP_DEMO_ACCOUNTS: flag, SCHOLARCAMP_DEMO_DATA_DIR: directory,
   }, () => now);
@@ -41,7 +42,8 @@ async function fixture(t, mode = "development", flag = "1") {
   }
   const save = (cookie, revision, data, intent = "draft") =>
     request(cookie, "/profile", { revision, intent, ...data });
-  return { request, login, save, store: localProfiles(directory), expire: () => { now += 31 * 60 * 1000; } };
+  return { request, login, save, store: localProfiles(directory), study: localStudy(directory, () => now),
+    advance: minutes => { now += minutes * 60000; }, expire: () => { now += 31 * 60 * 1000; } };
 }
 
 test("partial profile resumes after sign-out, names gaps and preserves a raw CGPA correction", async (t) => {
@@ -359,5 +361,180 @@ test("P24 bounded plain forms, owner, origin, expiry, copied IDs and disabled de
       assert.equal((await off.request(null, path)).status, 404);
       assert.equal((await off.request(null, path, form)).status, 404);
     }
+  }
+});
+
+const study = "/study";
+const monday = "2028-02-28";
+const timeLimits = minutes => Object.fromEntries(Array.from({ length: 7 }, (_, i) => ["day" + i, minutes]));
+const javaWeek = { start: monday, approve: "yes", skill_java: "gap", skill_sql: "gap", skill_junit: "gap", ...timeLimits(45) };
+
+function studyForm(html, action, fields = {}) {
+  const form = html.match(/<form method="post"[\s\S]*?<\/form>/g)?.find(s => s.includes(`name="action" value="${action}"`));
+  assert.ok(form, "Expected study action " + action);
+  return { ...controls(form), ...fields };
+}
+
+async function studyFixture(t) {
+  const f = await fixture(t, "development", "1", Date.parse(monday + "T23:50:00Z"));
+  const a = await f.login("student-a");
+  const html = async (path = study) => {
+    const res = await f.request(a, path);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+    const text = await res.text();
+    assert.doesNotMatch(text, /(?:action|href|src)="https?:|<script/);
+    return text;
+  };
+  const post = async (path, body) => {
+    const res = await f.request(a, path, body);
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const next = res.headers.get("location");
+    assert.match(next, /^\/study\/[a-f0-9-]{36}$/);
+    return next;
+  };
+  const read = () => f.study.read("student-a");
+  const open = async () => post(study, studyForm(await html(), "approve", javaWeek));
+  return { ...f, a, read, html, post, open };
+}
+
+test("P26 only explicit approvals schedule work, profile drafts stay private and corrections invalidate old evidence", async t => {
+  const f = await studyFixture(t);
+  await f.save(f.a, 0, { advanced: "Java", projects: "Private project" });
+  const page = await f.html();
+  assert.match(page, /No confirmed profile/);
+  assert.doesNotMatch(page, /Listed · advanced|Private project/);
+  const first = studyForm(page, "approve", { ...javaWeek, skill_java: "unknown", skill_sql: "covered", skill_junit: "unknown" });
+  assert.equal((await f.request(f.a, study, { ...first, approve: "no" })).status, 422);
+  assert.equal(f.read(), undefined);
+  const path = await f.post(study, first);
+  assert.equal(f.read().plan.slots.length, 0);
+  const old = studyForm(await f.html(), "approve", javaWeek);
+  const correctedSkills = { advanced: "JavaScript, SQL, JUnit", beginner: "Structured Query Language" };
+  assert.equal((await f.save(f.a, 1, correctedSkills, "confirm")).status, 303);
+  assert.equal((await f.request(f.a, path, old)).status, 409);
+  const latest = await f.html();
+  assert.match(latest, /Confirmed profile changed/);
+  assert.match(latest, /source_java">Unknown/);
+  assert.match(latest, /source_sql">Uncertain/);
+  assert.match(latest, /source_junit">Listed · advanced/);
+  const corrected = studyForm(latest, "approve", { ...javaWeek, skill_java: "covered", skill_junit: "unknown" });
+  const approved = await f.post(path, corrected);
+  assert.match(await f.html(approved), /First confirmed profile · P2/);
+  assert.deepEqual(f.read().plan.slots.map(s => s.id.split("/")[1]), Array(4).fill("sql"));
+  assert.equal(f.store.latest("student-a").revision, 2);
+  const mark = studyForm(await f.html(), "complete");
+  assert.equal((await f.save(f.a, 2, { advanced: "Java" }, "confirm")).status, 303);
+  assert.equal((await f.request(f.a, approved, mark)).status, 409);
+  assert.equal(f.read().plan.completed.length, 0);
+});
+
+test("P26 concurrent retries, two completions, immutable versions, changed role and zero then mixed limits", async t => {
+  const f = await studyFixture(t);
+  await f.save(f.a, 0, { beginner: "Java" }, "confirm");
+  const approve = studyForm(await f.html(), "approve", javaWeek);
+  const [v1, same] = await Promise.all([f.post(study, approve), f.post(study, approve)]);
+  assert.equal(v1, same);
+  assert.equal((await f.request(f.a, study, { ...approve, day0: 0 })).status, 409);
+  const first = await f.html(v1);
+  assert.equal(first.match(/class="day"/g).length, 7);
+  assert.match(first, /0 of 12 approved tasks/);
+  const complete = studyForm(first, "complete");
+  const stale = studyForm(first, "skip");
+  assert.equal((await f.request(f.a, v1, { ...complete, task: complete.task.replace("Practice", "Build") })).status, 409);
+  const [v2, retry] = await Promise.all([f.post(v1, complete), f.post(v1, complete)]);
+  assert.equal(v2, retry);
+  assert.equal((await f.request(f.a, v1, stale)).status, 409);
+  const v3 = await f.post(v2, studyForm(await f.html(), "complete"));
+  assert.equal(await f.post(v1, complete), v2);
+  assert.match(await f.html(), /2 of 12 approved tasks/);
+  assert.doesNotMatch(await f.html(v1), /<form|Complete Java/);
+  const history = f.read().plan.completed;
+  assert.equal(history.length, 2);
+  assert.equal(history[0].evidence.source, "Listed · beginner");
+  assert.equal(history[0].profile, 1);
+  const switchRole = await f.html(study + "?role=analyst");
+  assert.match(switchRole, /Review only/);
+  assert.equal(f.read().revision, 3);
+  const analystWeek = { start: "2028-03-01", approve: "yes", ...timeLimits(0),
+    skill_sql: "gap", skill_stats: "unknown", skill_charts: "covered" };
+  const paused = await f.post(v3, studyForm(switchRole, "approve", analystWeek));
+  assert.match(await f.html(), /Paused ·/);
+  assert.match(await f.html(), /Target changed from Java to Data analyst/);
+  assert.match(await f.html(), /0 of 4 approved tasks/);
+  assert.equal(f.read().plan.slots.length, 0);
+  assert.deepEqual(f.read().plan.completed, history);
+  const change = studyForm(await f.html(), "approve", { ...analystWeek, day1: 20, day3: 25, day6: 15 });
+  const active = await f.post(paused, change);
+  assert.equal(f.read().plan.slots.length, 3);
+  assert.match(await f.html(), /Backlog \(1\)/);
+  const noop = studyForm(await f.html(), "approve", { ...analystWeek, day1: 20, day3: 25, day6: 15 });
+  assert.equal(await f.post(active, noop), active);
+  assert.equal((await f.request(f.a, active, { ...noop, day6: 30 })).status, 409);
+  const back = await f.html(study + "?role=java");
+  await f.post(active, studyForm(back, "approve", javaWeek));
+  assert.deepEqual(f.read().plan.completed, history);
+  assert.equal(f.read().plan.slots.length, 10);
+  assert.match(await f.html(), /2 of 12 approved tasks/);
+});
+
+test("P26 UTC midnight rejects yesterday's form, replan moves missed tasks and skip defers dependants", async t => {
+  const f = await studyFixture(t);
+  const first = await f.open();
+  const old = studyForm(await f.html(), "complete");
+  f.advance(11);
+  assert.equal((await f.request(f.a, first, old)).status, 409);
+  const missed = await f.html();
+  assert.match(missed, /2 missed · 0 in backlog/);
+  assert.doesNotMatch(missed, /Complete Java · Review/);
+  const next = await f.post(first, studyForm(missed, "replan"));
+  assert.equal(f.read().plan.start, "2028-02-29");
+  assert.match(f.read().reason, /Reconsidered 2 missed/);
+  const skip = studyForm(await f.html(), "skip");
+  const skipped = await f.post(next, skip);
+  assert.equal(await f.post(next, skip), skipped);
+  assert.equal(f.read().plan.slots.length, 8);
+  assert.match(await f.html(), /Skipped · waiting for replan/);
+  const restored = await f.post(skipped, studyForm(await f.html(), "replan"));
+  assert.equal(await f.post(restored, studyForm(await f.html(), "replan")), restored);
+  assert.equal(f.read().revision, 4);
+  assert.deepEqual(f.read().plan.completed, []);
+  assert.equal(new Set(f.read().plan.slots.map(s => s.id)).size, 12);
+});
+
+test("P26 bounded data, foreign IDs, same-session forms, expiry, production and origin guards", async t => {
+  const f = await studyFixture(t);
+  const b = await f.login("student-b");
+  assert.equal((await f.request(null, study)).headers.get("location"), "/sign-in?returnTo=%2Fstudy");
+  for (const query of ["?role=other", "?role=java&role=java", "?owner=student-a", "?role=constructor"]) {
+    assert.equal((await f.request(f.a, study + query)).status, 400);
+  }
+  const form = studyForm(await f.html(), "approve", javaWeek);
+  for (const bad of [{ day2: -1 }, { day1: 481 }, { day0: "" }, { day0: "1.5" }, { skill_sql: "sure" },
+      { start: "2028-02-30" }, { start: "2028-02-29T00:00Z" }]) {
+    assert.equal((await f.request(f.a, study, { ...form, ...bad })).status, 422);
+  }
+  assert.equal((await f.request(f.a, study, { ...form, start: "x".repeat(2100) })).status, 413);
+  assert.equal((await f.request(f.a, study, { ...form, action: "apply" })).status, 400);
+  assert.equal((await f.request(b, study, form)).status, 409);
+  assert.equal(f.read(), undefined);
+  const path = await f.post(study, form);
+  const complete = studyForm(await f.html(), "complete");
+  assert.equal((await f.request(f.a, path, { ...complete, owner: "student-b" })).status, 400);
+  assert.equal((await f.request(f.a, path, complete, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(await f.login("student-a"), path, complete)).status, 409);
+  assert.equal((await f.request(b, path)).status, 404);
+  assert.equal((await f.request(b, path, complete)).status, 404);
+  assert.equal(f.study.read("student-b"), undefined);
+  f.expire();
+  assert.equal((await f.request(f.a, path, complete)).status, 401);
+  assert.equal((await f.request(f.a, path)).status, 303);
+  assert.equal(f.read().revision, 1);
+  for (const [mode, flag] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, mode, flag);
+    assert.equal((await off.request(null, study)).status, 404);
+    assert.equal((await off.request(null, path, complete)).status, 404);
   }
 });

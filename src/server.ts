@@ -4,6 +4,7 @@ import express from "express";
 import { demoAccounts } from "./accounts.ts";
 import { localProfiles } from "./profile-store.ts";
 import { localSocial } from "./social-store.ts";
+import { localStudy } from "./study-store.ts";
 import { localResumes } from "./resume-store.ts";
 import { localVersions } from "./version-store.ts";
 import { localJobs } from "./job-store.ts";
@@ -28,7 +29,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now, 
   if (demo) {
     const directory = env.SCHOLARCAMP_DEMO_DATA_DIR;
     app.use(demoAccounts(now, localProfiles(directory), localResumes(directory), localVersions(directory),
-      localJobs(directory, now), localSocial(directory, now), testDraft));
+      localJobs(directory, now), localSocial(directory, now), localStudy(directory, now), testDraft));
   }
   app.use((_req, res) => res.status(404).type("text").send("Not found"));
   return app;

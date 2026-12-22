@@ -18,11 +18,13 @@ import type { DraftAdapter } from "./drafting.ts";
 import type { SocialStore } from "./social-store.ts";
 import { socialRoutes } from "./social-routes.ts";
 import { networkRoutes } from "./network-routes.ts";
+import { studyRoutes } from "./study-routes.ts";
+import type { StudyStore } from "./study-store.ts";
 
 // A single local, synthetic identity provider. Every app gets its own records,
 // session store and signing secret. None of these are a production data store.
 export function demoAccounts(now: () => number, profiles: ProfileStore, resumes: ResumeStore,
-  versions: VersionStore, jobs: JobStore, social: SocialStore, testDraft?: DraftAdapter) {
+  versions: VersionStore, jobs: JobStore, social: SocialStore, study: StudyStore, testDraft?: DraftAdapter) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
   const students = new Map([
@@ -44,6 +46,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
+  router.use("/study", auth.requireOwner, studyRoutes(study, profiles, now));
   router.use("/network", auth.requireOwner, networkRoutes(jobs, profiles, now));
   router.use("/social", auth.requireOwner, socialRoutes(profiles, social, now));
   router.use("/jobs", auth.requireOwner, jobRoutes(jobs, versions, profiles, resumes, now, testDraft));
