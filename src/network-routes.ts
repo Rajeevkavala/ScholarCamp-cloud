@@ -6,6 +6,7 @@ import { digest } from "./job.ts";
 import type { JobStore } from "./job-store.ts";
 import type { ProfileStore } from "./profile-store.ts";
 import { contactFields, labels, projects, types, type Change, type Kind } from "./network.ts";
+import { referralRoutes } from "./referral-routes.ts";
 import { basis, contactPage, draftPage, indexPage } from "./network-page.ts";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -41,6 +42,7 @@ export function networkRoutes(jobs: JobStore, profiles: ProfileStore, now: () =>
     if (Object.keys(req.query).length) return res.sendStatus(400);
     next();
   });
+  router.use("/referrals", referralRoutes(jobs, profiles, now));
   router.get("/editor.js", (_req, res) => res.type("js").send(editor));
   const parse = express.urlencoded({ extended: false, inflate: false, limit: "12kb", parameterLimit: 11 });
 

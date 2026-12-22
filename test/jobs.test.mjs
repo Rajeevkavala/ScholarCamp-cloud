@@ -1123,40 +1123,42 @@ test("P22 an ignored event insert cannot leave a receipt without its practice ev
   assert.deepEqual(f.counts(), [1, 0, 0]);
 });
 
+async function withSecondServer(directory, allowed, run) {
+  const child = spawn(process.execPath, ["src/server.ts"], {
+    env: { NODE_ENV: "development", SCHOLARCAMP_DEMO_ACCOUNTS: "1", SCHOLARCAMP_DEMO_DATA_DIR: directory, PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let noisy = false;
+  const closed = once(child, "close");
+  child.stderr.on("data", () => { noisy = true; });
+  try {
+    const [line] = await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    child.stdout.on("data", () => { noisy = true; });
+    const base = line.toString().trim().replace("ScholarCamp is listening at ", "");
+    assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+    let cookie = "";
+    const request = (path, body) => {
+      assert.ok(path === "/sign-in" || allowed.test(path));
+      return fetch(base + path, {
+        method: body ? "POST" : "GET", redirect: "manual", body: body && new URLSearchParams(body),
+        headers: { connection: "close", origin: base, cookie },
+      });
+    };
+    const login = await request("/sign-in", { account: "student-a" });
+    assert.equal(login.status, 303);
+    cookie = login.headers.get("set-cookie").split(";")[0];
+    await run(request);
+  } finally {
+    child.kill();
+    await closed;
+    assert.equal(noisy, false);
+  }
+}
+
 test("P22 two processes race independent reviews, then reconcile the same receipts after restart", async t => {
   const f = await readyPractice(t);
   const receipts = new Map();
-  async function secondServer(run) {
-    const child = spawn(process.execPath, ["src/server.ts"], {
-      env: { NODE_ENV: "development", SCHOLARCAMP_DEMO_ACCOUNTS: "1", SCHOLARCAMP_DEMO_DATA_DIR: f.directory, PORT: "0" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let noisy = false;
-    const closed = once(child, "close");
-    child.stderr.on("data", () => { noisy = true; });
-    try {
-      const [line] = await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
-      child.stdout.on("data", () => { noisy = true; });
-      const base = line.toString().trim().replace("ScholarCamp is listening at ", "");
-      assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
-      let cookie = "";
-      const request = (path, body) => {
-        assert.ok(path === "/sign-in" || /^\/jobs\/demo-0[1-6]\/preview\/[a-f0-9-]{36}(\/review|\/confirm)?$/.test(path));
-        return fetch(base + path, {
-          method: body ? "POST" : "GET", redirect: "manual", body: body && new URLSearchParams(body),
-          headers: { connection: "close", origin: base, cookie },
-        });
-      };
-      const login = await request("/sign-in", { account: "student-a" });
-      assert.equal(login.status, 303);
-      cookie = login.headers.get("set-cookie").split(";")[0];
-      await run(request);
-    } finally {
-      child.kill();
-      await closed;
-      assert.equal(noisy, false);
-    }
-  }
+  const secondServer = run => withSecondServer(f.directory, /^\/jobs\/demo-0[1-6]\/preview\/[a-f0-9-]{36}(\/review|\/confirm)?$/, run);
   await secondServer(async request => {
     for (let i = 1; i <= 6; i++) {
       const form = i > 1 && await practice(f, f.a, "demo-0" + i);
@@ -2240,5 +2242,268 @@ test("P30 owner, foreign search and match IDs, same origin, expiry, bounds and d
       assert.equal((await disabled.request(null, url)).status, 404);
       assert.equal((await disabled.request(null, url, body)).status, 404);
     }
+  }
+});
+
+const referrals = "/network/referrals";
+const link = "https://example.invalid/jobs/426?team=web&locale=en#role";
+const referJob = { ...sample, employer: contactInput.company, sourceUrl: link.replace("?", "?utm_medium=demo&") };
+const reminder32 = { next: "Check practice notes", due: "2026-08-15" };
+
+async function referralSetup(t) {
+  const f = await networking(t, "Built a Java catalogue with SQL\nTested a local task list");
+  const imported = await f.submit(f.a, referJob);
+  const route = referrals + "/job/" + imported.id;
+  async function add(alias, company, who = f.a) {
+    const fields = { alias, company, role: "Example team", source: "Synthetic event", code: "", job: "" };
+    const response = await f.request(who, network, networkForm(await f.html(network, who), "add", fields));
+    assert.equal(response.status, 303);
+    return response.headers.get("location").split("/").pop();
+  }
+  const second = await add("Other desk", "SYNTHETIC   Studio");
+  const similar = await add("Similar desk", "Synthetic Studios");
+  const store = f.store.referrals;
+  const read = path => store.read("student-a", path.split("/").pop());
+  const list = () => store.list("student-a");
+  const project = (await f.html(route)).match(/<option value="([a-f0-9]{64})">/)[1];
+  const preview = async (contact = f.id, path = route, request = f.post) => {
+    const form = networkForm(await (await request(path)).text(), "preview", { contact, project });
+    const res = await request(path, form);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const page = await res.text();
+    const text = page.match(/<textarea [^>]*>\n([\s\S]*?)<\/textarea>/)[1];
+    const plan = networkForm(page, "plan", { text, confirm: "yes", ...reminder32 });
+    return { form, page, plan };
+  };
+  const create = async (contact, path = route) => f.save(path, (await preview(contact, path)).plan);
+  return { ...f, imported, route, add, second, similar, project, previewReferral: preview, create, readPlan: read, list };
+}
+
+test("P32 exact company, deliberate contact and project selection, pinned unverified link and independent P25 records", async t => {
+  const f = await referralSetup(t);
+  const draft = await f.save(f.path, (await f.preview()).body);
+  await f.save(draft, await f.prepare(draft, "sent", { confirm: "yes" }));
+  await f.save(f.path, await f.prepare(f.path, "schedule", { due: "2026-09-09" }));
+  const before = f.read();
+  assert.equal(before.drafts[0].history.length, 2);
+  const choices = await f.html(f.route);
+  assert.match(choices, /2 contacts have the same company/);
+  assert.ok(choices.includes(f.id) && choices.includes(f.second) && !choices.includes(f.similar));
+  assert.doesNotMatch(choices, /Similar desk|<option [^>]*selected/);
+  assert.match(choices, /value="">Choose a contact/);
+  assert.match(choices, /value="">Choose a project/);
+  const { form, page, plan } = await f.previewReferral();
+  assert.match(plan.text, /Java trainee role at Synthetic Studio/);
+  assert.match(plan.text, /Built a Java catalogue with SQL/);
+  assert.doesNotMatch(plan.text, /Docker|task list|Example desk/);
+  assert.match(page, /Confirmed profile P1 · Projects · item 1/);
+  assert.ok(page.includes('href="' + f.path + '">Open contact details'));
+  assert.ok(page.includes('href="/jobs/' + f.imported.id + '"'));
+  assert.match(page, /team=web&amp;locale=en#role/);
+  assert.doesNotMatch(page, /utm_medium|(?:href|src|action)="https?:|example_07/);
+  assert.equal((await f.post(f.route, { ...form, contact: f.similar })).status, 422);
+  const otherProject = [...choices.matchAll(/<option value="([a-f0-9]{64})">/g)][1][1];
+  assert.equal((await f.post(f.route, { ...plan, project: otherProject })).status, 409);
+  assert.equal((await f.post(f.route, { ...plan, contact: f.second })).status, 409);
+  assert.deepEqual(f.list(), []);
+  const path = await f.save(f.route, plan);
+  const pinned = f.readPlan(path);
+  assert.equal(pinned.job.id, f.imported.id);
+  assert.equal(pinned.job.sourceUrl, link);
+  assert.equal(pinned.contact.id, f.id);
+  assert.equal(pinned.project.item, 1);
+  assert.equal(pinned.contact.drafts, undefined);
+  assert.equal(pinned.contact.code, undefined);
+  const repeat = await f.submit(f.a, { ...referJob, sourceUrl: link, description: "Updated evidence only" });
+  assert.equal(repeat.id, pinned.job.id);
+  assert.deepEqual(f.readPlan(path), pinned);
+  await f.create(f.second);
+  const noUrl = (await f.submit(f.a, { ...referJob, title: "SQL intern", sourceUrl: "" })).id;
+  const next = await f.create(f.id, referrals + "/job/" + noUrl);
+  assert.match(await f.html(next), /No job link supplied/);
+  assert.equal(f.list().length, 3);
+  assert.deepEqual(f.read(), before);
+});
+
+test("P32 explicit local stages, one UTC action, stale edits, decline and close preserve independent histories", async t => {
+  const f = await referralSetup(t);
+  const { plan } = await f.previewReferral();
+  const path = await f.save(f.route, plan);
+  const read = () => f.readPlan(path);
+  const stale = await f.prepare(path, "Requested");
+  const text = "  Manual <b>revision</b>\r\n</textarea>  ";
+  const edit = await f.prepare(path, "edit", { text });
+  await f.save(path, edit);
+  assert.match(await f.html(path), /Manual &lt;b&gt;revision&lt;\/b&gt;\n&lt;\/textarea&gt;/);
+  assert.equal((await f.post(path, stale)).status, 409);
+  assert.equal((await f.post(path, { ...edit, text: "Changed" })).status, 409);
+  assert.deepEqual(read().history, [{ stage: "Planned", at: "2026-08-15T09:00:00.000Z" }]);
+  assert.match(await f.html(referrals), /Due today · 2026-08-15 UTC/);
+  for (const [due, when] of [["2026-08-14", "Overdue"], ["2028-02-29", "Upcoming"]]) {
+    const update = await f.prepare(path, "schedule", { due, next: "New local task" });
+    await f.save(path, update);
+    await f.save(path, update);
+    assert.deepEqual(read().reminder, { due, next: "New local task" });
+    assert.ok((await f.html(path)).includes(when + " · " + due + " UTC"));
+  }
+  const requested = await f.prepare(path, "Requested");
+  await Promise.all([f.save(path, requested), f.save(path, requested)]);
+  assert.doesNotMatch(await f.html(path), /Save wording/);
+  await f.save(path, await f.prepare(path, "Declined"));
+  const declined = read();
+  assert.equal(declined.reminder, null);
+  assert.equal(declined.revision, 6);
+  assert.deepEqual(declined.history.map(h => h.stage), ["Planned", "Requested", "Declined"]);
+  assert.equal(await f.save(f.route, plan), path);
+  assert.equal(await f.save(path, requested), path);
+  assert.equal(f.list().length, 1);
+  const next = await f.create();
+  assert.notEqual(next, path);
+  for (const stage of ["Requested", "Acknowledged", "Referred", "Closed"]) {
+    assert.ok(f.readPlan(next).reminder);
+    await f.save(next, await f.prepare(next, stage));
+  }
+  assert.equal(f.readPlan(next).reminder, null);
+  assert.deepEqual(f.readPlan(next).history.map(h => h.stage), ["Planned", "Requested", "Acknowledged", "Referred", "Closed"]);
+  assert.equal(f.list().length, 2);
+  assert.deepEqual(read(), declined);
+  for (const url of [path, next, referrals]) {
+    assert.match(await f.html(url), /No active reminder/);
+    assert.doesNotMatch(await f.html(url), /Update next action|New local task|Check practice notes/);
+  }
+});
+
+test("P32 two processes race the same owner, contact and job, later replay cannot resurrect a closed plan", async t => {
+  const f = await referralSetup(t);
+  await withSecondServer(f.directory, /^\/network\/referrals\/job\/[a-f0-9-]{36}$/, async request => {
+    const a = (await f.previewReferral()).plan;
+    const b = (await f.previewReferral(f.id, f.route, request)).plan;
+    const compete = () => Promise.all([f.post(f.route, a), request(f.route, b)]);
+    const results = await compete();
+    assert.deepEqual(results.map(r => r.status).sort(), [303, 409]);
+    const path = results.find(r => r.status === 303).headers.get("location");
+    assert.ok((await results.find(r => r.status === 409).text()).includes('href="' + path + '">Open active request'));
+    assert.deepEqual((await compete()).map(r => r.status), results.map(r => r.status));
+    const pending = (await f.previewReferral()).plan;
+    assert.equal(f.list().length, 1);
+    assert.equal(f.readPlan(path).revision, 1);
+    await f.save(path, await f.prepare(path, "Closed"));
+    assert.deepEqual((await compete()).map(r => r.status), results.map(r => r.status));
+    assert.equal((await f.post(f.route, pending)).status, 409);
+    assert.equal(f.list().length, 1);
+    assert.equal(f.readPlan(path).reminder, null);
+  });
+  await f.create();
+  assert.equal(f.list().length, 2);
+});
+
+test("P32 profile and contact changes invalidate previews, edits and new requests while preserving closure", async t => {
+  const f = await referralSetup(t);
+  const pending = (await f.previewReferral()).plan;
+  const path = await f.create();
+  const edit = await f.prepare(path, "edit", { text: "Local revision" });
+  const requested = await f.prepare(path, "Requested");
+  const before = f.readPlan(path);
+  await f.save(f.path, await f.prepare(f.path, "edit", { ...f.fields, alias: "Revised desk" }));
+  assert.equal((await f.post(f.route, pending)).status, 409);
+  for (const body of [requested, edit]) assert.equal((await f.post(path, body)).status, 409);
+  assert.deepEqual(f.readPlan(path), before);
+  assert.doesNotMatch(await f.html(path), /Save wording|Record Requested|Revised desk/);
+  await f.save(f.path, await f.prepare(f.path, "delete", { confirm: "yes" }));
+  assert.equal((await f.post(f.route, pending)).status, 404);
+  assert.equal((await f.post(path, requested)).status, 409);
+  await f.save(path, await f.prepare(path, "Closed"));
+  assert.equal(f.readPlan(path).reminder, null);
+  const second = await f.create(f.second);
+  const fresh = (await f.previewReferral(f.second)).plan;
+  const start = await f.prepare(second, "Requested");
+  const other = f.readPlan(second);
+  assert.ok(f.profile.append("student-a", 1, { projects: "Different project" }, true));
+  assert.equal((await f.post(f.route, fresh)).status, 409);
+  assert.equal((await f.post(second, start)).status, 409);
+  assert.deepEqual(f.readPlan(second), other);
+  assert.match(await f.html(second), /saved snapshot/);
+  await f.save(second, await f.prepare(second, "Closed"));
+  assert.equal(f.readPlan(second).reminder, null);
+});
+
+test("P32 private session, owner, origin, opt-in and expiry protect drafts, references and actions", async t => {
+  const f = await referralSetup(t);
+  const { form, plan } = await f.previewReferral();
+  const foreign = await f.add("Foreign desk", contactInput.company, f.b);
+  const otherJob = (await f.submit(f.b, referJob)).id;
+  const otherRoute = referrals + "/job/" + otherJob;
+  f.profile.append("student-b", 0, { projects: "Another project" }, true);
+  const otherHtml = await f.html(otherRoute, f.b);
+  const otherProject = otherHtml.match(/<option value="([a-f0-9]{64})">/)[1];
+  assert.doesNotMatch(otherHtml, /Example desk|Java catalogue/);
+  assert.equal((await f.post(f.route, { ...form, contact: foreign })).status, 404);
+  assert.equal((await f.post(f.route, { ...form, project: otherProject })).status, 409);
+  assert.equal((await f.post(otherRoute, form)).status, 404);
+  const path = await f.save(f.route, plan);
+  const requested = await f.prepare(path, "Requested");
+  const before = f.list();
+  const secondSession = await f.login();
+  for (const [url, body] of [[f.route, form], [f.route, plan], [path, requested]]) {
+    assert.equal((await f.request(f.b, url)).status, 404);
+    assert.equal((await f.request(f.b, url, body)).status, 404);
+    assert.equal((await f.request(secondSession, url, body)).status, 409);
+    assert.equal((await f.request(null, url, body)).status, 401);
+    for (const origin of [null, "https://example.invalid"]) {
+      assert.equal((await f.request(f.a, url, body, origin)).status, 403);
+    }
+  }
+  assert.equal((await f.request(f.a, referrals + "?owner=student-b")).status, 400);
+  assert.match(await f.html(referrals, f.b), /No plans yet/);
+  for (const url of ["/", "/health", "/account", tracker, tracker + "/export.csv", f.path]) {
+    const page = await f.request(f.a, url);
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(await page.text(), /Check practice notes|Would you consider a referral/);
+  }
+  f.advance(31);
+  assert.equal((await f.post(path, requested)).status, 401);
+  assert.equal((await f.post(f.route, plan)).status, 401);
+  assert.equal((await f.request(f.a, path)).status, 303);
+  assert.deepEqual(f.list(), before);
+  for (const [env, demo] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, env, demo);
+    for (const url of [referrals, f.route, path]) {
+      assert.equal((await off.request(null, url)).status, 404);
+      assert.equal((await off.request(null, url, plan)).status, 404);
+    }
+    assert.deepEqual(readdirSync(off.directory), []);
+  }
+});
+
+test("P32 bounded inputs, no unexpected actions or destinations, terminal history and reminder roll back together", async t => {
+  const f = await referralSetup(t);
+  const { plan } = await f.previewReferral();
+  for (const change of [{ confirm: "" }, { owner: "student-b" }, { url: link }, { action: "deliver" },
+    { action: "Requested" }, { action: "constructor" }, { request: "" }]) {
+    assert.equal((await f.post(f.route, { ...plan, ...change })).status, 400);
+  }
+  for (const change of [{ text: " " }, { text: "a".repeat(701) }, { due: "2027-02-29" }, { due: "" },
+    { due: "2026-08-16T00:00:00Z" }, { next: "" }, { next: "n".repeat(121) }, { next: "a\nb" }]) {
+    assert.equal((await f.post(f.route, { ...plan, ...change })).status, 422);
+  }
+  assert.equal((await f.post(f.route, { ...plan, text: "a".repeat(13000) })).status, 413);
+  assert.deepEqual(f.list(), []);
+  const path = await f.save(f.route, plan);
+  const close = await f.prepare(path, "Closed");
+  assert.equal((await f.post(path, { ...close, action: "Referred" })).status, 409);
+  const saved = f.readPlan(path);
+  const db = new DatabaseSync(join(f.directory, "jobs", "imports.sqlite"));
+  try {
+    db.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON referral_requests
+      BEGIN SELECT RAISE(ABORT,'fixture failure'); END`);
+    assert.equal((await f.post(path, close)).status, 503);
+    assert.deepEqual(f.readPlan(path), saved);
+    db.exec("DROP TRIGGER fail_receipt");
+    await f.save(path, close);
+    assert.equal(f.readPlan(path).reminder, null);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM referrals WHERE active=1").get().n, 0);
+  } finally {
+    db.close();
   }
 });

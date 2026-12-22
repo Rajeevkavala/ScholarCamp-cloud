@@ -6,9 +6,9 @@ import type { JobSummary } from "./job-store.ts";
 import { labels, limits, stage, template, transitions, types,
   type Change, type Contact, type Draft, type Kind, type Project, type Summary } from "./network.ts";
 
-type View = { session: string; path: string; revision: number };
+export type View = { session: string; path: string; revision: number };
 type Action = Change["action"] | "preview";
-const css = `
+export const css = `
   body { width:min(91%,46rem); overflow-wrap:anywhere }
   main { padding:1.5rem 0 }
   section { margin:1rem 0; padding:clamp(.8rem,3vw,1.4rem); background:#fffefa;
@@ -71,6 +71,7 @@ function due(c: Summary, today: string) {
 
 export function indexPage(view: View, jobs: JobSummary[], entries: Summary[], today: string) {
   return page("Networking drafts", `${intro}
+    <p><a href="/network/referrals">Company referrals</a> · Plan requests for your imported jobs.</p>
     <section><h2>Private contacts (${entries.length})</h2>
     ${entries.length ? `<ul>${entries.map(c => `<li><a href="/network/${c.id}">${escape(c.alias)} · ${escape(c.company)}</a>
       <br>${due(c, today)}</li>`).join("")}</ul>` : "<p>Add a synthetic contact to start a draft.</p>"}</section>
@@ -98,6 +99,7 @@ export function contactPage(view: View, jobs: JobSummary[], c: Contact, options:
       ${c.due && !c.completed ? form(view, "complete", "", "Complete reminder") : ""}
       ${c.due ? form(view, "clear", "", "Clear reminder") : ""}</section>
     <section><details><summary>Edit contact</summary>${details(view, jobs, c)}</details></section>
+    <p>Separate company referral records keep their pinned details after contact removal.</p>
     <section>${form(view, "delete", confirm("Remove this contact, all its drafts, history and reminder."), "Remove contact")}</section>`, css);
 }
 
