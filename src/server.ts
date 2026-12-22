@@ -8,11 +8,13 @@ import { localStudy } from "./study-store.ts";
 import { localResumes } from "./resume-store.ts";
 import { localVersions } from "./version-store.ts";
 import { localJobs } from "./job-store.ts";
+import type { TipSelector } from "./interview.ts";
 import type { DraftAdapter } from "./drafting.ts";
 
 const welcome = readFileSync(new URL("./welcome.html", import.meta.url), "utf8");
 
-export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now, testDraft?: DraftAdapter) {
+export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now, testDraft?: DraftAdapter,
+  testInterview?: TipSelector) {
   const app = express();
   app.disable("x-powered-by");
   app.disable("etag");
@@ -29,7 +31,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now, 
   if (demo) {
     const directory = env.SCHOLARCAMP_DEMO_DATA_DIR;
     app.use(demoAccounts(now, localProfiles(directory), localResumes(directory), localVersions(directory),
-      localJobs(directory, now), localSocial(directory, now), localStudy(directory, now), testDraft));
+      localJobs(directory, now), localSocial(directory, now), localStudy(directory, now), testDraft, testInterview));
   }
   app.use((_req, res) => res.status(404).type("text").send("Not found"));
   return app;

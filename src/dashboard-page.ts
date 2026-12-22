@@ -113,6 +113,7 @@ export function accountPage(student: { label: string; record: string; read: bool
       <a href="/network">Networking drafts</a>
       <a href="/study">Weekly study plan</a>
       <a href="/placement">Placement practice</a>
+      <a href="/interviews">Mock interviews</a>
     </nav>
     <section class="note"><div><h2>Your welcome note</h2>
       <p>Status <strong>${student.read ? "Read" : "Unread"}</strong></p>
