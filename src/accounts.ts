@@ -1,10 +1,14 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
 import session from "express-session";
 import { signInPage } from "./account-pages.ts";
-import { dashboard } from "./dashboard.ts";
-import { accountPage, listPage, unavailable } from "./dashboard-page.ts";
+import { applicationSummary, dashboard } from "./dashboard.ts";
+import { calendarDay } from "./attempt-notes.ts";
+import { utcDay } from "./discovery.ts";
+import { onboarding, panel } from "./next-action.ts";
+import { dayAt } from "./study.ts";
+import { accountPage, listPage, unavailable, choiceError } from "./dashboard-page.ts";
 import { destination, sessions } from "./session.ts";
 import { profileHandlers } from "./profile-routes.ts";
 import type { ProfileStore } from "./profile-store.ts";
@@ -88,6 +92,38 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
   router.get("/account/refresh.js", auth.requireOwner, (_req, res) =>
     res.set("X-Content-Type-Options", "nosniff").type("js").send(refresh));
   router.route("/account").get(auth.requireOwner, account).post(auth.requireOwner, account);
+  router.post("/account/next", auth.requireOwner, (req, res) => {
+    res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+    const { owner } = res.locals;
+    const { request, basis, action, untilDay } = req.body ?? {};
+    if (Object.keys(req.query).length || Object.keys(req.body ?? {}).length !== 4 ||
+        typeof request !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(request) ||
+        typeof basis !== "string" || !/^[a-f0-9]{64}$/.test(basis) || typeof untilDay !== "string" ||
+        (action !== "dismiss" && action !== "reschedule") || (action === "dismiss" && untilDay !== "")) {
+      return res.sendStatus(400);
+    }
+    if (action === "reschedule" && !calendarDay(untilDay)) return res.status(422).send(choiceError(422));
+    const session = req.sessionID;
+    try {
+      const status = study.next.record(owner, session, req.session.identity!.expiresAt, { request, basis, untilDay },
+        (time, choices) => {
+          const today = utcDay(time);
+          if (untilDay && (untilDay <= today || untilDay > dayAt(today, 30))) return;
+          const version = study.read(owner);
+          if (!version) return;
+          const { deadlines } = applicationSummary(jobs.applications.list(owner), [], today);
+          const profile = profiles.confirmed(owner)?.revision;
+          const current = panel(owner, session, request, time, { today, deadlines, profile }, version, study, choices);
+          const { work, title } = current.step;
+          if (work && current.form?.basis === basis) return { title, source: work.source, minutes: work.minutes };
+        });
+      if (status === 303) return res.redirect(303, "/account#step");
+      if (status === 401) return res.sendStatus(401);
+      res.status(409).send(choiceError(409));
+    } catch {
+      res.status(503).send(unavailable("/account"));
+    }
+  });
   router.get("/account/:list", auth.requireOwner, account);
   function account(req: Request, res: Response) {
     // Resolve by session owner first. A supplied ID can only narrow that lookup.
@@ -109,12 +145,18 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
       return res.redirect(303, `/account?record=${student.record}`);
     }
     res.set({
-      "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "same-origin",
     });
     try {
-      const data = dashboard(owner, now(), { profiles, resumes, versions, jobs });
-      res.send(list ? listPage(list, data) : accountPage(student, data));
+      const time = now();
+      const data = dashboard(owner, time, { profiles, resumes, versions, jobs });
+      if (list) return res.send(listPage(list, data));
+      const version = study.read(owner);
+      const choices = study.next.choices(owner, data.today);
+      const next = version ? panel(owner, req.sessionID, randomUUID(), time, data, version, study, choices)
+        : { step: onboarding(data), choices };
+      res.send(accountPage(student, data, next, !version));
     } catch {
       res.status(503).send(unavailable(list ? "/account/" + list : "/account"));
     }

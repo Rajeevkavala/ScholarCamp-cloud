@@ -6,12 +6,14 @@ import { utcDay } from "./discovery.ts";
 import { privateDatabase } from "./private-database.ts";
 import { localPrep, type PrepStore } from "./prep-store.ts";
 import { localPlacement, type PlacementStore } from "./placement-store.ts";
+import { localNext, type NextStore } from "./next-store.ts";
 import type { Update } from "./study.ts";
 
 type Entry = { id: string; revision: number; at: string; reason: string };
 export type Version = Entry & Pick<Update, "plan">;
 type Write = Update & { base: string; request: string; fingerprint: string; today: string };
 export interface StudyStore {
+  next: NextStore;
   placement: PlacementStore;
   prep: PrepStore;
   read(owner: string, id?: string): Version | undefined;
@@ -48,6 +50,7 @@ export function localStudy(directory = ".scholarcamp-demo", now = Date.now): Stu
   }
 
   return {
+    next: localNext(access, directory, now),
     placement: localPlacement(access, now),
     prep: localPrep(access, now),
     read: (owner, id) => access(db => read(db, owner, id)),

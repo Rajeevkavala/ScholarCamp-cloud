@@ -81,7 +81,7 @@ function taskCard(unit: Lesson, plan: Plan, view?: Form) {
   const topic = topics[unit.skill];
   const label = topic.name + " · " + unit.step;
   const active = view && available(plan, unit, view.today);
-  return `<article class="task"><h3>${label}</h3>
+  return `<article class="task" id="lesson-${unit.skill}-${unit.step}"><h3>${label}</h3>
     <p class="tag">${unit.minutes} min · ${unit.level}</p><p>${unit.objective}</p>
     <p>Confirmed gap · ${topic.why}</p>
     ${plan.skipped.includes(unit.id) ? "<strong>Skipped · waiting for replan</strong>" : ""}

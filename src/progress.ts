@@ -25,6 +25,10 @@ function change(event: Event, active: Event[]) {
   return `${label} · ${calendarDay(event.step.date) ? event.step.date : "Date unknown"}${replaced ? " · Superseded" : ""}`;
 }
 
+export function dueReviews(practice: Progress[], india: string) {
+  return new Set(practice.filter(item => calendarDay(item.due) && item.due <= india).map(item => item.question));
+}
+
 // One UTC cutoff for all recorded history. The chosen interval controls cohort
 // entry only. Subsequent stages are evaluated through the report instant.
 export function progress(time: number, range: Range, histories: Attempt[], saved: Opportunity[],
@@ -99,7 +103,7 @@ export function progress(time: number, range: Range, histories: Attempt[], saved
   const bookmarks = new Map(saved.map(item => [item.feed?.post ?? item.id, item]));
   const { deadlines, unknown, past } = applicationSummary(rows, [...bookmarks.values()], today);
   const india = indiaDay(time);
-  const due = new Set(practice.filter(item => calendarDay(item.due) && item.due <= india).map(item => item.question));
+  const due = dueReviews(practice, india);
   const soon = deadlines[0];
   const next = soon && soon.job.deadline <= dayAt(today, 6)
     ? { href: soon.href, action: "Check the deadline", why: `${soon.job.title} closes on ${soon.job.deadline} UTC. Verify it with the source.` }

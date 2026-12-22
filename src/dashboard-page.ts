@@ -1,5 +1,7 @@
 import { escape, page } from "./account-pages.ts";
-import { nextStep, type Dashboard } from "./dashboard.ts";
+import type { Dashboard } from "./dashboard.ts";
+import type { Panel } from "./next-action.ts";
+import { dayAt } from "./study.ts";
 
 const css = `
   body { width: min(92%, 68rem); overflow-wrap: anywhere; }
@@ -18,7 +20,16 @@ const css = `
   .next a { display: block; flex-shrink: 0; padding: .7rem 1.15rem; border-radius: .5rem;
     background: #fff6df; color: #123f34; text-decoration: none; font-weight: bold; }
   .next a:hover { background: #ffdfad; }
-  .next a:focus-visible { outline-color: #ffce9f; }
+  .next :focus-visible { outline-color: #ffce9f; }
+  .next .controls { display:flex; flex-wrap:wrap; gap:.85rem; align-items:end; margin:.85rem 0; }
+  .next button { background:#e0f0e7; color:#123f34; }
+  .next button:hover { background:#ffdfad; }
+  .next .later { display:flex; flex-wrap:wrap; gap:.65rem; align-items:end; min-width:0; }
+  .later label { margin:0; }
+  .later input { display:block; min-height:44px; max-width:100%; font:inherit; border:0; border-radius:.45rem; padding:.4rem; }
+  .next .budget { margin-top:.7rem; }
+  .choices summary { cursor:pointer; padding:.7rem 0; font-weight:650; }
+  .choices li { margin-bottom:.5rem; }
   .cards { display: grid; gap: 1rem; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 1.25rem 0; }
   .cards article { display: flex; flex-direction: column; border: 1px solid #cfdacf; padding: 1.15rem 1.25rem .7rem;
     background: #fffefa; border-radius: .9rem; box-shadow: 0 2px 3px #163d3405; }
@@ -62,20 +73,62 @@ const icons = {
   deadlines: "M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M7 15h2M13 15h3",
 };
 
-function card(id: keyof typeof icons, title: string, value: string | number, hint: string, href: string, label: string) {
+function card(id: keyof typeof icons, title: string, value: string | number, hint: string, href: string, label: string,
+  opening?: string) {
   return `<article id="${id}" aria-labelledby="${id}-title">
     <h2 id="${id}-title"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[id]}"/></svg>${title}</h2>
     <p class="value">${escape(String(value))}</p><p class="hint">${escape(hint)}</p>
-    <a href="${escape(href)}">${escape(label)}</a></article>`;
+    <a href="${escape(href)}">${escape(label)}</a>
+    ${opening ? `<a href="${escape(opening)}">Review opening</a>` : ""}</article>`;
 }
 
 const signOut = `<form method="post" action="/sign-out"><button class="secondary">Sign out</button></form>`;
 const refresh = `<script src="/account/refresh.js" defer></script>`;
 const back = `<a href="/account">← Back to dashboard</a>`;
 
-export function accountPage(student: { label: string; record: string; read: boolean }, d: Dashboard) {
-  const next = nextStep(d);
+export function choiceError(status: 409 | 422) {
+  return page("Review your next step", `<p role="alert">${status === 422 ? "Choose a valid UTC calendar date."
+    : "Your suggestion changed, this form is stale or the date is outside the next 30 UTC days."} No change was made.</p>
+    <a href="/account#step">Check the current suggestion</a>`);
+}
+
+function controls({ step, form }: Panel, today: string) {
+  if (!step.work || !form) return "";
+  const hidden = `<input type="hidden" name="request" value="${form.request}">
+    <input type="hidden" name="basis" value="${form.basis}">`;
+  return `<p class="budget">${escape(step.work.budget)} This estimate uses time within your daily limit.</p>
+    <div class="controls"><a href="${escape(step.href)}">${escape(step.label)}</a>
+      <form method="post" action="/account/next">${hidden}
+        <input type="hidden" name="action" value="dismiss"><input type="hidden" name="untilDay" value="">
+        <button>Dismiss</button></form>
+      <form class="later" method="post" action="/account/next">${hidden}
+        <input type="hidden" name="action" value="reschedule">
+        <label>Reconsider on (UTC)
+          <input type="date" name="untilDay" required min="${dayAt(today, 1)}" max="${dayAt(today, 30)}"
+            value="${dayAt(today, 1)}"></label>
+        <button>Reschedule</button></form></div>
+    <p>Dismiss hides this item. Reschedule lets it return from that date if still eligible.
+      Only the dashboard changes. Missed lessons need a replan. No reminders are sent.</p>`;
+}
+
+function history({ choices }: Panel) {
+  if (!choices.recent.length) return "";
+  return `<details class="choices"><summary>Recent dashboard choices</summary>
+    <p>Last ten decisions, newest first. See weekly progress for work recorded at the source.</p>
+    <ol>${choices.recent.map(item => `<li>${item.untilDay ? "Reconsider from " + item.untilDay + " UTC" : "Dismissed"}
+      · ${escape(item.title)} · ${item.minutes} min<br>${item.at}</li>`).join("")}</ol></details>`;
+}
+
+export function accountPage(student: { label: string; record: string; read: boolean }, d: Dashboard,
+  panel: Panel, onboarding: boolean) {
+  const next = panel.step;
+  const work = next.work;
+  // Keep the existing shortcut for new students without treating an unverified
+  // date as assigned work before a capacity is approved.
+  const near = onboarding && d.deadlines.find(p => p.manual && p.job.deadline <= dayAt(d.today, 6));
+  const context = near ? `Unverified entry · Check whether ${near.job.title} at ${near.job.employer} closes ${
+    near.job.deadline === d.today ? "today" : "on " + near.job.deadline} (UTC).` : "";
   const { latest, version, total, missing, unreviewed } = d;
   const state = !latest ? "No details saved yet." : latest.confirmed ? `Revision ${latest.revision} confirmed.`
     : `Draft ${latest.revision} saved. ${d.profile ? "Fit uses confirmed revision " + d.profile + "." : "No confirmed revision yet."}`;
@@ -86,9 +139,11 @@ export function accountPage(student: { label: string; record: string; read: bool
   const timing = due ? `Next due ${due === d.today ? "today" : due} (UTC).` : "No known dates ahead.";
   return page(`Welcome, ${student.label}`, `
     <section class="next" aria-labelledby="step">
-      <div><small>Next step</small><h2 id="step">${escape(next.title)}</h2>
-        <p>${escape(next.reason)}</p></div><a href="${escape(next.href)}">${escape(next.label)}</a>
-    </section>
+      <div><small>Next step${work ? ` · ${work.role} · ${work.minutes} min estimate` : ""}</small>
+        <h2 id="step" tabindex="-1">${escape(next.title)}</h2>
+        <p>${escape(next.reason)}${context ? " " + escape(context) : ""}</p>${controls(panel, d.today)}</div>
+      ${work ? "" : `<a href="${escape(next.href)}">${escape(next.label)}</a>`}
+    </section>${history(panel)}
     <section class="cards" aria-label="Student dashboard">
       ${card("profile", "Profile completion", `${total - missing.length} of ${total}`, state,
         "/profile", "Open or resume your profile")}
@@ -104,7 +159,7 @@ export function accountPage(student: { label: string; record: string; read: bool
         ? "Each recorded submission counts once, including closed attempts." : "Only Record Applied counts as a submission.",
         "/account/applications", "View submissions")}
       ${card("deadlines", "Upcoming deadlines", d.deadlines.length, timing + (d.unknown ? ` ${d.unknown} without a date.` : " Saved or preparing jobs only."),
-        "/account/deadlines", "View deadlines")}
+        "/account/deadlines", "View deadlines", near ? near.href : undefined)}
     </section>
     <nav class="tools" aria-label="Student tools">
       <a href="/resumes">Upload or download a résumé</a><a href="/jobs">Import a job</a>
