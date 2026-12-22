@@ -33,7 +33,7 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
   });
   router.use("/discover", discoveryRoutes(store, now));
   router.use("/feed", feedRoutes(store.feed, now));
-  router.use("/applications", applicationRoutes(store, versions, now));
+  router.use("/applications", applicationRoutes(store, versions, resumes, now));
   router.get("/letter-editor.js", (_req, res) => res.set("X-Content-Type-Options", "nosniff").type("js").send(letterScript));
   router.use("/:job/letters", letterRoutes(store, versions, profiles, resumes));
   const tailor = tailoringHandler(store, versions, profiles, resumes, now, testDraft);

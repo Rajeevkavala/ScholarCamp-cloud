@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -9,9 +10,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { localJobs } from "../src/job-store.ts";
 import { localVersions } from "../src/version-store.ts";
+import { localResumes } from "../src/resume-store.ts";
 import { fromConfirmed } from "../src/draft.ts";
 import { facts } from "../src/profile.ts";
 import { createApp } from "../src/server.ts";
+import { csvCell, exportCsv, trackerEntries, clear } from "../src/tracker.ts";
+import { followUp, interviewUTC } from "../src/attempt-notes.ts";
 
 const sample = {
   title: "Java trainee", employer: "Example Studio", description: "Build a library search tool.",
@@ -486,6 +490,268 @@ test("P09 writes require a same-origin session and explicit actions, with no pro
   assert.deepEqual(readdirSync(prod.directory), []);
 });
 
+const exportPath = trackerPath => trackerPath.replace("/applications", "/applications/export.csv");
+const formNotes = (id, extra = {}) => ({
+  request: randomUUID(), target: id, revision: "1", edit: "0", action: "save",
+  contact: "", notes: "", interviewDate: "", interviewTime: "", offset: "",
+  due: "", compensation: "", offer: "", document: "", ...extra,
+});
+async function prepareNotes(t) {
+  const f = await fixture(t);
+  const a = await f.login(), b = await f.login("student-b");
+  const attempt = await track(f, a);
+  const path = attempt.path + "/notes";
+  const read = () => f.store.applications.notes("student-a", attempt.id).get(attempt.id);
+  const send = values => f.request(a, path, formNotes(attempt.id, values));
+  return { ...f, a, b, attempt, path, read, send };
+}
+async function filterPath(f, cookie, values) {
+  const res = await f.request(cookie, tracker + "/filter", { view: "table", ...clear, ...values });
+  assert.equal(res.status, 303);
+  const path = res.headers.get("location");
+  assert.match(path, /^\/jobs\/applications\?filter=[a-f0-9-]{36}(&view=board)?$/);
+  return path;
+}
+
+test("P20 private dates round-trip with exact India offset, day rollover, UTC, unknown and editable source wording", async t => {
+  const { request, a, attempt, path, read, send, directory } = await prepareNotes(t);
+  const history = attempt.read();
+  const version = sampleVersion(directory);
+  const values = {
+    contact: "Sample hiring desk", notes: "  Panel A\r\nUse the Java example.  ",
+    interviewDate: "2027-02-01", interviewTime: "00:15", offset: "+05:30",
+    compensation: "INR 0 guaranteed, annual variable unknown", offer: "Terms pending", document: "version:" + version,
+  };
+  const result = await send(values);
+  assert.equal(result.status, 303);
+  assert.equal(result.headers.get("location"), path);
+  const saved = read();
+  assert.equal(saved.edit, 1);
+  for (const [name, value] of Object.entries(values)) assert.equal(saved.data[name], value);
+  assert.equal(interviewUTC(saved.data), "2027-01-31T18:45:00.000Z");
+  const html = await readPage(request, a, path);
+  assert.match(html, /2027-01-31 18:45 UTC/);
+  assert.ok(html.includes('href="/resumes/editor/versions/' + version + '"'));
+  assert.deepEqual(localJobs(directory).applications.notes("student-a").get(attempt.id), saved);
+  assert.equal((await send({ ...values, edit: "1", interviewDate: "2027-02-02", offset: "+00:00" })).status, 303);
+  assert.equal(interviewUTC(read().data), "2027-02-02T00:15:00.000Z");
+  assert.equal((await send({ ...values, edit: "2", offset: "" })).status, 303);
+  assert.equal(interviewUTC(read().data), "");
+  assert.match(await readPage(request, a, path), /Offset unknown[\s\S]*Interview in UTC<\/dt><dd>Unknown/);
+  assert.deepEqual(attempt.read(), history);
+});
+
+test("P20 follow-up lifecycle, UTC date boundary, explicit completion, retry and rescheduling without a status event", async t => {
+  const f = await prepareNotes(t);
+  const first = formNotes(f.attempt.id, { due: "2026-08-16" });
+  const post = values => f.request(f.a, f.path, values);
+  assert.equal((await post(first)).status, 303);
+  assert.equal((await post(first)).status, 303);
+  assert.equal(f.read().edit, 1);
+  for (const [day, label] of [["15", "Upcoming"], ["16", "Due today"], ["17", "Overdue"]]) {
+    assert.equal(followUp(f.read().data, "2026-08-" + day), label);
+  }
+  f.advance(24 * 60);
+  const a = await f.login();
+  for (const url of [tracker, tracker + "?view=board", f.attempt.path]) {
+    assert.match(await readPage(f.request, a, url), /Follow-up · Due today/);
+  }
+  f.advance(24 * 60);
+  const fresh = await f.login();
+  assert.match(await readPage(f.request, fresh, tracker + "?view=board"), /Follow-up · Overdue/);
+  const complete = { ...first, request: randomUUID(), edit: "1", action: "complete" };
+  for (let i = 0; i < 2; i++) assert.equal((await f.request(fresh, f.path, complete)).status, 303);
+  const done = f.read();
+  assert.equal(done.edit, 2);
+  assert.equal(done.data.completed, "2026-08-17T09:00:00.000Z");
+  assert.doesNotMatch(await readPage(f.request, fresh, tracker), /Overdue/);
+  assert.equal((await f.request(fresh, f.path, { ...complete, request: randomUUID(), edit: "2" })).status, 422);
+  const next = { ...first, request: randomUUID(), edit: "2", action: "reschedule", due: "2026-08-20" };
+  assert.equal((await f.request(fresh, f.path, next)).status, 303);
+  assert.equal(f.read().data.completed, "");
+  assert.equal(f.read().data.due, next.due);
+  assert.equal(f.attempt.read().events.length, 1);
+  assert.equal(f.attempt.read().current.appliedOn, null);
+});
+
+test("P20 concurrent notes and changed attempt revisions cannot overwrite private edits or frozen history", async t => {
+  const f = await prepareNotes(t);
+  const values = formNotes(f.attempt.id, { notes: "original" });
+  const post = data => f.request(f.a, f.path, data);
+  const results = await Promise.all([post(values), post({ ...values, request: randomUUID(), notes: "second" })]);
+  assert.deepEqual(results.map(r => r.status).sort(), [303, 409]);
+  const prior = f.read();
+  assert.equal((await post({ ...values, notes: "third" })).status, 409);
+  assert.equal((await f.attempt.post(change("Withdrawn", 1))).status, 303);
+  assert.equal((await f.send({ edit: "1" })).status, 409);
+  assert.equal((await f.request(f.a, tracking("demo-01"), change("retry", 2, { previous: f.attempt.id }))).status, 303);
+  assert.equal((await f.send({ revision: "2", edit: "1" })).status, 409);
+  assert.deepEqual(f.read(), prior);
+  assert.match(await readPage(f.request, f.a, f.path), /earlier attempt is read-only/);
+});
+
+test("P20 rejects fake dates, ambiguous offsets, invalid state and extra fields without a write", async t => {
+  const f = await prepareNotes(t);
+  const slot = { interviewDate: "2027-01-03", interviewTime: "10:30" };
+  for (const values of [
+    { interviewDate: "2027-02-29" }, { interviewTime: "12:00" }, { ...slot, interviewTime: "24:00" },
+    ...["IST", "-00:00", "+15:00", "+13:60", "+14:01", "05:30"].map(offset => ({ ...slot, offset })),
+    { offset: "+00:00" }, { due: "2026-14-13" }, { notes: "x".repeat(2001) }, { offer: "a\u0001b" },
+    { action: "complete" }, { action: "reschedule", due: "2027-02-02" },
+  ]) {
+    const res = await f.send({ contact: "Sample panel", ...values });
+    assert.equal(res.status, 422);
+    assert.match(await res.text(), /role="alert"[\s\S]*Sample panel/);
+  }
+  for (const extra of [{ owner: "student-b" }, { action: "Applied" }, { completed: "now" }, { edit: "-1" },
+    { target: randomUUID() }, { revision: "1.5" }, { request: "" }]) {
+    assert.equal((await f.send(extra)).status, 400);
+  }
+  assert.equal((await f.send({ notes: "x".repeat(50000) })).status, 413);
+  assert.equal(f.read(), undefined);
+});
+
+test("P20 cross-owner details, private references, filters, CSV, origins, sessions and disabled production routes", async t => {
+  const f = await prepareNotes(t);
+  const { request, path, a, b, attempt, directory } = f;
+  const other = sampleVersion(directory, "student-b");
+  const body = formNotes(attempt.id, { contact: "Synthetic secret marker", notes: "private phrase" });
+  assert.equal((await request(a, path, body, "https://example.invalid")).status, 403);
+  assert.equal((await request(a, path, body, null)).status, 403);
+  assert.equal((await f.send({ document: "version:" + other })).status, 404);
+  assert.equal((await f.send({ document: "upload:" + randomUUID() })).status, 404);
+  assert.equal((await request(a, path, body)).status, 303);
+  const filter = await filterPath(f, a, { q: body.notes });
+  const linked = exportPath(filter);
+  for (const url of [path, linked, filter]) assert.equal((await request(b, url)).status, 404);
+  assert.equal((await request(b, path, body)).status, 404);
+  assert.equal((await request(b, tracker + "/export.csv?owner=student-a")).status, 400);
+  for (const url of ["/", "/health", "/account", tracker, tracker + "/export.csv"]) {
+    const response = await request(b, url);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /secret marker|private phrase/);
+  }
+  assert.doesNotMatch(await readPage(request, a, tracker), /secret marker|private phrase/);
+  assert.equal((await request(null, linked)).status, 303);
+  assert.equal((await request(null, path, body)).status, 401);
+  f.advance(31);
+  assert.equal((await request(a, linked)).status, 303);
+  const prod = await fixture(t, "production");
+  for (const url of [path, linked]) assert.equal((await prod.request(null, url)).status, 404);
+  assert.deepEqual(readdirSync(prod.directory), []);
+});
+
+test("P20 upload references require owned originals and leave the pinned résumé unchanged", async t => {
+  const f = await prepareNotes(t);
+  const store = localResumes(f.directory);
+  const bytes = execFileSync("python3", ["-IB", "test/resume_fixtures.py", "facts-pdf"]);
+  const own = store.save("student-a", "@Sample.pdf", "pdf", bytes);
+  const other = store.save("student-b", "Other.pdf", "pdf", bytes);
+  const original = f.attempt.read();
+  assert.equal((await f.send({ document: "upload:" + other })).status, 404);
+  assert.equal(f.read(), undefined);
+  assert.equal((await f.send({ document: "upload:" + own })).status, 303);
+  const link = "/resumes/" + own;
+  const html = await readPage(f.request, f.a, f.path);
+  assert.ok(html.includes('href="' + link + '"'));
+  assert.ok(!html.includes(other));
+  assert.deepEqual(Buffer.from(await (await f.request(f.a, link)).arrayBuffer()), bytes);
+  assert.equal((await f.request(f.b, link)).status, 404);
+  assert.match(await (await f.request(f.a, tracker + "/export.csv")).text(), /"'@Sample\.pdf"/);
+  assert.deepEqual(f.attempt.read(), original);
+});
+
+test("P20 same text, status and inclusive dates for table, board and export, including unknowns and expired filters", async t => {
+  const f = await prepareNotes(t);
+  const { request, a, attempt } = f;
+  await track(f, a, "demo-02");
+  assert.equal((await f.send({ notes: "My keyword", due: "2026-09-04" })).status, 303);
+  const criteria = { q: "KEYword", status: "Saved", when: "due", from: "2026-09-04", to: "2026-09-04" };
+  const path = await filterPath(f, a, criteria);
+  for (const view of [path, path + "&view=board", exportPath(path)]) {
+    const reply = await request(a, view);
+    assert.equal(reply.status, 200);
+    const content = await reply.text();
+    assert.match(content, /Riverbend Labs/);
+    assert.doesNotMatch(content, /Cedar Workshop/);
+  }
+  for (const override of [{ q: "Cedar" }, { status: "Applied" }, { when: "interview" }, { when: "applied" },
+    { from: "2026-09-05", to: "" }, { to: "2026-09-03", from: "" }]) {
+    const url = await filterPath(f, a, { ...criteria, ...override });
+    assert.match(await readPage(request, a, url), /No matches/);
+    assert.equal((await (await request(a, exportPath(url))).text()).split("\r\n").length, 2);
+  }
+  for (const override of [{ status: "Fake" }, { when: "notes" }, { from: "2027-02-29" }, { from: "2027-12-31", to: "2027-01-01" },
+    { q: "x".repeat(101) }, { owner: "student-b" }]) {
+    assert.equal((await request(a, tracker + "/filter", { ...clear, view: "table", ...override })).status, 422);
+  }
+  await filterPath(f, a, { q: "a" });
+  await filterPath(f, a, { q: "b" });
+  assert.equal((await request(a, exportPath(path))).status, 404);
+  assert.equal(attempt.read().revision, 1);
+});
+
+test("P20 authenticated UTF-8 CSV preserves CR/LF, delimiters, quotes and literals and guards each untrusted column", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const { id } = await f.submit(a, { ...sample, title: "=1+1", employer: "@Example", location: "+City" });
+  const attempt = await track(f, a, id);
+  const data = {
+    contact: "  -Example", notes: 'Demo, "Hyderabad" · తెలుగు\rL2\nL3\r\nL4 ${plain} </textarea><b>literal</b>',
+    compensation: "\t  =1+1", offer: "\r\n\u200B@Example", interviewDate: "2027-01-01", interviewTime: "09:10", offset: "+05:30",
+  };
+  const path = attempt.path + "/notes";
+  assert.equal((await f.request(a, path, formNotes(attempt.id, data))).status, 303);
+  const html = await readPage(f.request, a, path);
+  assert.match(html, /\$\{plain\} &lt;\/textarea&gt;&lt;b&gt;literal&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /<b>literal<\/b>/);
+  assert.equal(f.store.applications.notes("student-a", attempt.id).get(attempt.id).data.notes, data.notes);
+  const res = await f.request(a, tracker + "/export.csv");
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-disposition"), 'attachment; filename="scholarcamp-tracker.csv"');
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.match(res.headers.get("content-type"), /^text\/csv; charset=utf-8$/i);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  assert.equal(bytes.subarray(0, 3).toString("hex"), "efbbbf");
+  assert.ok(bytes.toString().endsWith("\r\n"));
+  const result = execFileSync("python3", ["-IBc",
+    "import csv,io,sys,json; print(json.dumps(list(csv.DictReader(io.TextIOWrapper(sys.stdin.buffer,encoding='utf-8-sig',newline=''), strict=True))))"],
+    { input: bytes });
+  const rows = JSON.parse(result);
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(Object.keys(row).length, 24);
+  assert.equal(row["Job title"], "'=1+1");
+  assert.equal(row.Employer, "'@Example");
+  assert.equal(row.Location, "'+City");
+  assert.equal(row["Private notes"], data.notes);
+  assert.equal(row["Recruiter or contact"], "'" + data.contact);
+  assert.equal(row.Compensation, "'" + data.compensation);
+  assert.equal(row["Offer details"], "'" + data.offer);
+  assert.equal(row["UTC offset"], "'+05:30");
+  assert.equal(row["Interview UTC"], "2027-01-01T03:40:00.000Z");
+  assert.equal(row["Applied date"], "");
+});
+
+test("P20 CSV guards leading whitespace, control and format characters and refuses oversized results without truncation", async t => {
+  for (const prefix of ["", " \t", "\r\n", "\u0000\u0007", "\u200b\ufeff", "\u00a0 ", "\u202e "]) {
+    for (const start of ["=", "+", "-", "@", "＝", "＋", "－", "＠"]) {
+      const value = prefix + start + "sample";
+      assert.equal(csvCell(value), '"\'' + value + '"');
+    }
+  }
+  for (const value of ["", "  0  ", "C++", "a=b", "plain\n+second line", "A,B", "₹ 20", "'+quoted"]) {
+    assert.equal(csvCell(value), '"' + value + '"');
+  }
+  const f = await prepareNotes(t);
+  const [entry] = trackerEntries(f.store, "student-a", clear);
+  assert.equal(exportCsv(Array(501).fill(entry), "2026-08-15"), undefined);
+  entry.details = { ...entry.details, notes: "漢".repeat(2000), offer: "漢".repeat(1200) };
+  assert.equal(exportCsv(Array(500).fill(entry), "2026-08-15"), undefined);
+  assert.ok(exportCsv([entry], "2026-08-15"));
+});
+
 const feedPath = "/jobs/feed";
 const orchard = { company: "Example Orchard Studio" };
 const feedRun = async (f, cookie, scenario = "original") => {
@@ -726,6 +992,9 @@ test("P13 a tailored version belongs only to the selected job, including during 
   const other = await track(f, a, "demo-02");
   assert.match(await readPage(f.request, a, first.path), /V2 · Tailored for this job/);
   assert.ok(!(await readPage(f.request, a, other.path)).includes(version));
+  const attach = row => f.request(a, row.path + "/notes", formNotes(row.id, { document: "version:" + version }));
+  assert.equal((await attach(other)).status, 404);
+  assert.equal((await attach(first)).status, 303);
   assert.equal((await first.post(change("record-applied", 1, { version }))).status, 303);
   assert.deepEqual(first.read().current.resume, { id: version, revision: 2 });
   assert.equal((await other.post(change("Preparing", 1, { version }))).status, 404);

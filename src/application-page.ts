@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { escape, page } from "./account-pages.ts";
 import { closed, effective, next, statuses, usesResume, type Attempt, type Event,
   type JobSnapshot, type Row, type Step } from "./application.ts";
+import { followUp, type Details, type TrackerEntry } from "./attempt-notes.ts";
+import { dates, type Filter } from "./tracker.ts";
 import { styles } from "./job-page.ts";
 import type { VersionInfo } from "./version-store.ts";
 import type { Letter } from "./letter-store.ts";
@@ -41,6 +43,11 @@ const css = styles + `
   .timeline li { padding: .7rem 0; border-top: 1px solid #d0ddd2; }
   .timeline p { margin: .25rem 0; }
   .timeline li::marker { font-weight: bold; }
+  .filters { margin-block:1rem }
+  .filters .pair { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .follow { display:block; margin-top:.45rem; font-weight:600 }
+  .late { color:#91280f }
+  .filters select { padding:.7rem }
   @media (max-width: 48rem) {
     table, tbody, tr, td, th { display: block; }
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -48,29 +55,58 @@ const css = styles + `
     th, td { border: none; padding: .25rem; }
     .mobile { display: inline; }
     button { width: 100%; }
-    .layout, .pair { grid-template-columns: minmax(0,1fr); }
+    .layout, .pair, .filters .pair { grid-template-columns: minmax(0,1fr); }
   }
 `;
 
-const views = (active = "") => `<nav class="tabs" aria-label="Tracker views">
-  <a href="${root}"${active === "table" ? ' aria-current="page"' : ""}>Table view</a>
-  <a href="${root}?view=board"${active === "board" ? ' aria-current="page"' : ""}>Board view</a></nav>`;
+const views = (active = "", suffix = "") => `<nav class="tabs" aria-label="Tracker views">
+  <a href="${root}${suffix}"${active === "table" ? ' aria-current="page"' : ""}>Table view</a>
+  <a href="${root}${suffix ? suffix + "&amp;" : "?"}view=board"${active === "board" ? ' aria-current="page"' : ""}>Board view</a></nav>`;
 const date = (day: string) => `<time datetime="${day}">${day}</time>`;
 const resume = (value: Step["resume"]) => value
   ? `<a href="/resumes/editor/versions/${value.id}">V${value.revision}</a>` : "None recorded";
 const stage = (status: Step["status"]) =>
   `<span class="stage${closed(status) ? " closed" : ""}">${status}</span>`;
 const label = (name: string) => `<span class="mobile">${name} · </span>`;
-const trackerNote = "Private tracking only. Nothing is sent to an employer. All dates use UTC.";
+const trackerNote = "Private tracking only. Nothing is sent to an employer. Status and follow-up dates use UTC.";
 
-export function trackerPage(view: "board" | "table", rows: Row[], bookmarks: JobSnapshot[]) {
-  const entries = [...rows, ...bookmarks.map(job => ({
-    id: "", job, attempt: 0, current: { status: "Saved" as const, date: job.savedAt!.slice(0, 10), appliedOn: null, resume: null },
-  }))].map(({ job, id, attempt, current }) => {
-    const href = id ? root + "/" + id : root + "/job/" + job.id;
+function privateLink(path: string, d: Details, today: string) {
+  const state = followUp(d, today);
+  return `<span class="follow${state === "Overdue" ? " late" : ""}">
+    ${d.due ? `Follow-up · ${state} · ${d.due}<br>` : ""}
+    ${d.interviewDate ? `Interview · ${d.interviewDate} ${d.interviewTime || "· Time unknown"}
+      ${d.offset ? "UTC" + d.offset : "· Offset unknown"}<br>` : ""}
+    <a href="${path}">Private details</a></span>`;
+}
+
+function filters(view: string, f: Filter, suffix: string, count: number) {
+  return `<form class="panel filters" method="post" action="${root}/filter" role="search" autocomplete="off">
+    <h2>Filter tracker</h2><input type="hidden" name="view" value="${view}">
+    <div class="pair"><div><label for="q">Job or private text</label>
+      <input id="q" name="q" maxlength="100" value="${escape(f.q)}" spellcheck="false"></div>
+      <div><label for="status">Status</label><select id="status" name="status"><option value="">Any status</option>
+        ${statuses.map(s => `<option${f.status === s ? " selected" : ""}>${s}</option>`).join("")}</select></div></div>
+    <label for="when">Date to check</label><select id="when" name="when">
+      ${Object.entries(dates).map(([key, name]) =>
+        `<option value="${key}"${key === f.when ? " selected" : ""}>${name}</option>`).join("")}</select>
+    <div class="pair"><div><label for="from">From (inclusive)</label>
+      <input id="from" name="from" type="date" value="${f.from}"></div>
+      <div><label for="to">Through (inclusive)</label>
+      <input id="to" name="to" type="date" value="${f.to}"></div></div>
+    <div class="actions"><button>Apply filters</button>
+      <a href="${root}${view === "board" ? "?view=board" : ""}">Clear filters</a></div></form>
+    <p id="matches">${count} ${count === 1 ? "record" : "records"} · <a href="${root}/export.csv${suffix}">Download filtered CSV</a></p>
+    <p class="hint">The download includes private notes and compensation. Keep it private. Formula-like values
+      have a leading apostrophe. Import as text to preserve wording and dates.</p>`;
+}
+
+export function trackerPage(view: "board" | "table", rows: TrackerEntry[], f: Filter, suffix: string, today: string) {
+  const entries = rows.map(({ job, id, attempt, current, details }) => {
+    const href = id ? root + "/" + id + suffix : root + "/job/" + job.id;
     const name = id ? `Attempt ${attempt}` : "Bookmark";
     const title = `<a class="job" href="${href}">${escape(job.title)} · ${escape(job.employer)} · ${name}</a>
-      <span class="hint">${id ? "Open timeline" : "Start tracking"} · ${escape(job.location || "Location unknown")}</span>`;
+      <span class="hint">${id ? "Open timeline" : "Start tracking"} · ${escape(job.location || "Location unknown")}</span>
+      ${id ? privateLink(root + "/" + id + "/notes" + suffix, details, today) : ""}`;
     return { title, status: current.status, changed: date(current.date),
       applied: current.appliedOn ? date(current.appliedOn) : "Not recorded", version: resume(current.resume) };
   });
@@ -91,8 +127,10 @@ export function trackerPage(view: "board" | "table", rows: Row[], bookmarks: Job
     <p>${trackerNote} Open an attempt to record a change or review its timeline.</p>
     <p class="hint">Untracked bookmarks appear under Saved. Only Record Applied marks a submission.
       Removing a bookmark leaves tracked history intact.</p>
-    ${views(view)}
-    ${!entries.length ? '<p role="status">No entries yet. Save a job or open an opportunity and choose Track application.</p>'
+    ${views(view, suffix)}
+    ${filters(view, f, suffix, entries.length)}
+    ${!entries.length ? (suffix ? '<p role="status">No matches. Adjust or clear the filters.</p>' :
+      '<p role="status">No entries yet. Save a job or open an opportunity and choose Track application.</p>')
       : view === "board" ? board : table}`, css);
 }
 
@@ -187,10 +225,11 @@ function timeline(row: Attempt, latest: boolean, versions: VersionInfo[], today:
         ${reason(`reversing ${last.step.status}`)}<button name="action" value="undo">Reverse ${last.step.status}</button></form></details>` : ""}</section>`;
 }
 
-export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[], today: string, letter?: Letter) {
+export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[], today: string,
+  details: Details, suffix: string, letter?: Letter) {
   const { job, current } = row;
   const latest = related[0].id === row.id;
-  return page(`Application · Attempt ${row.attempt}`, `${views()}
+  return page(`Application · Attempt ${row.attempt}`, `${views("", suffix)}
     <p>${trackerNote}</p>
     <section class="panel" aria-label="Current status"><h2>${escape(job.title)} · ${escape(job.employer)}</h2>
       <p aria-live="polite" aria-atomic="true">${stage(current.status)} · ${date(current.date)} · ${closed(current.status) ? "Closed" : "Active"}</p>
@@ -198,7 +237,8 @@ export function attemptPage(row: Attempt, related: Row[], versions: VersionInfo[
         Résumé · ${resume(current.resume)}</p>
       ${letter ? `<p><a href="${saved(job.id, letter.id)}">Attached letter L${letter.number} · Résumé V${letter.revision}</a>
         ${current.resume && current.resume.id !== letter.version ? " · Different résumé from the current selection" : ""}</p>` : ""}
-      ${closed(current.status) ? "" : `<a href="${letters(job.id)}?attempt=${row.id}">Cover letters for this attempt</a>`}</section>
+      ${closed(current.status) ? "" : `<a href="${letters(job.id)}?attempt=${row.id}">Cover letters for this attempt</a>`}
+      ${privateLink(root + "/" + row.id + "/notes" + suffix, details, today)}</section>
     ${related.length > 1 ? `<nav aria-label="Attempts">${related.map(a => `<a href="${root}/${a.id}"${a.id === row.id ? ' aria-current="page"' : ""}>
       Attempt ${a.attempt} · ${a.current.status}</a>`).join("")}</nav>` : ""}
     <div class="layout"><div>

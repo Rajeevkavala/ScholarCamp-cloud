@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { closed, decide, summary, type Attempt, type Command, type JobSnapshot, type Row } from "./application.ts";
 import { digest } from "./job.ts";
+import { changeDetails, empty, type Note, type Update } from "./attempt-notes.ts";
 
 type Destination = { job: JobSnapshot; previous: string } | { id: string };
 type Result = { id: string } | { error: 404 | 409 | 422; message: string };
 export interface ApplicationStore {
   list(owner: string, job?: string): Row[];
   read(owner: string, id: string): Attempt | undefined;
+  notes(owner: string, id?: string): Map<string, Note>;
+  updateNotes(owner: string, id: string, input: Update): Result;
   write(owner: string, destination: Destination, input: Command): Result;
 }
 
@@ -24,7 +27,36 @@ function prepare(db: DatabaseSync) {
       request TEXT NOT NULL, fingerprint TEXT NOT NULL, event TEXT NOT NULL,
       PRIMARY KEY(owner, application, revision), UNIQUE(owner, request),
       FOREIGN KEY(owner, application) REFERENCES applications(owner, id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS application_notes (
+      owner TEXT NOT NULL, application TEXT NOT NULL, edit INTEGER NOT NULL,
+      request TEXT NOT NULL, fingerprint TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(owner, application), UNIQUE(owner, request),
+      FOREIGN KEY(owner, application) REFERENCES applications(owner, id)
     ) STRICT`);
+}
+
+// Keep only the current private wording and its latest retry receipt. Status
+// history and the pinned job, résumé and letter associations stay untouched.
+function updateNotes(db: DatabaseSync, owner: string, id: string, input: Update, at: string): Result {
+  const conflict = { error: 409, message: "The attempt or private details changed. Reopen before editing again." } as const;
+  const fingerprint = digest([id, input]);
+  const retry = db.prepare("SELECT fingerprint FROM application_notes WHERE owner = ? AND request = ?")
+    .get(owner, input.request);
+  if (retry) return retry.fingerprint === fingerprint ? { id } : conflict;
+  const row = db.prepare(`SELECT a.revision, n.edit, n.data,
+      (SELECT MAX(attempt) FROM applications WHERE owner = a.owner AND job_id = a.job_id) AS latest, a.attempt
+    FROM applications a LEFT JOIN application_notes n ON n.owner = a.owner AND n.application = a.id
+    WHERE a.owner = ? AND a.id = ?`).get(owner, id);
+  if (!row) return { error: 404, message: "Attempt unavailable." };
+  if (row.revision !== input.revision || (row.edit ?? 0) !== input.edit || row.attempt !== row.latest) return conflict;
+  const details = changeDetails(row.data ? JSON.parse(String(row.data)) : empty, input, at);
+  if (typeof details === "string") return { error: 422, message: details };
+  db.prepare(`INSERT INTO application_notes (owner,application,edit,request,fingerprint,data)
+    VALUES (?,?,?,?,?,?) ON CONFLICT(owner,application) DO UPDATE SET edit = excluded.edit,
+      request = excluded.request, fingerprint = excluded.fingerprint, data = excluded.data`)
+    .run(owner, id, input.edit + 1, input.request, fingerprint, JSON.stringify(details));
+  return { id };
 }
 
 function decode(row: Record<string, unknown>): Row {
@@ -118,6 +150,14 @@ export function localApplications(run: <T>(fn: (db: DatabaseSync) => T) => T, no
     list: (owner, job) => transaction(false, db => db.prepare(`SELECT * FROM applications WHERE owner = ?
       AND (? IS NULL OR job_id = ?) ORDER BY rowid DESC`).all(owner, job ?? null, job ?? null).map(decode)),
     read: (owner, id) => transaction(false, db => read(db, owner, id)),
+    notes: (owner, id) => transaction(false, db => {
+      const rows = db.prepare(`SELECT application, edit, data FROM application_notes
+        WHERE owner = ? AND (? IS NULL OR application = ?)`).all(owner, id ?? null, id ?? null);
+      return new Map(rows.map(row => [String(row.application),
+        { edit: Number(row.edit), data: JSON.parse(String(row.data)) }]));
+    }),
+    updateNotes: (owner, id, input) => transaction(true, db =>
+      updateNotes(db, owner, id, input, new Date(now()).toISOString())),
     write: (owner, dest, input) => transaction(true, db => record(db, owner, dest, input, new Date(now()).toISOString())),
   };
 }
