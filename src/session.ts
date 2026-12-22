@@ -12,6 +12,7 @@ const lifetime = 30 * 60 * 1000;
 
 // Allow only known protected destinations, never a caller-supplied host.
 export function destination(value: unknown) {
+  if (value === "/placement/track") return value;
   if (value === "/study" || value === "/placement" || value === "/interviews" || value === "/progress") return value;
   if (value === "/social/java" || value === "/social/analyst" || value === "/network") return value;
   if (value === "/account/assessed" || value === "/account/deadlines" || value === "/account/applications") return value;

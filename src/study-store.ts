@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { utcDay } from "./discovery.ts";
 import { privateDatabase } from "./private-database.ts";
+import { localPrep, type PrepStore } from "./prep-store.ts";
 import { localPlacement, type PlacementStore } from "./placement-store.ts";
 import type { Update } from "./study.ts";
 
@@ -12,6 +13,7 @@ export type Version = Entry & Pick<Update, "plan">;
 type Write = Update & { base: string; request: string; fingerprint: string; today: string };
 export interface StudyStore {
   placement: PlacementStore;
+  prep: PrepStore;
   read(owner: string, id?: string): Version | undefined;
   recent(owner: string): Entry[];
   save(owner: string, input: Write, expires: number): string | undefined;
@@ -47,6 +49,7 @@ export function localStudy(directory = ".scholarcamp-demo", now = Date.now): Stu
 
   return {
     placement: localPlacement(access, now),
+    prep: localPrep(access, now),
     read: (owner, id) => access(db => read(db, owner, id)),
     recent: owner => access(db => db.prepare(`SELECT id,revision,at,reason FROM study_versions
       WHERE owner = ? ORDER BY revision DESC LIMIT 10`).all(owner) as Entry[]),

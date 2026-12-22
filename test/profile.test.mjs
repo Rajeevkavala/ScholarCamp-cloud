@@ -748,3 +748,177 @@ test("P27 bounded history reaches earlier attempts and retains overdue dates acr
   assert.match(due, /Distinct questions answered · 1 · Total attempts · 13/);
   assert.equal((await f.request(await f.login("student-b"), saved[2])).status, 404);
 });
+
+const prep = bank + "/track";
+const editPrep = prep + "/edit";
+const pair = { order: "stack-1 counts-1", progression: "sequence", logic: "60", software: "0", data: "40", edition: "02" };
+const queue = html => html.match(/<section id="reviews">([\s\S]+?)<\/section>/)[1];
+const spare = html => html.match(/<section id="calendar">([\s\S]+?)<\/section>/)[1];
+
+test("P33 authenticated track reuses P27 progress and one review across attempt retries, date changes and reload", async t => {
+  const f = await placementFixture(t);
+  const first = await f.read(prep);
+  withheld(first);
+  withheld(await f.read(editPrep));
+  assert.match(first, /Illustrative track · Fictional employer/);
+  assert.match(first, /Resume · Trace a stack/);
+  assert.match(first, /No attempts yet/);
+  assert.match(await f.read(bank), /Company prep track/);
+  const mark = studyForm(first, "bookmark");
+  await f.send(stackPath, mark);
+  const selected = await f.read(prep + "?view=bookmarks");
+  withheld(selected);
+  assert.equal(selected.match(/<article>/g).length, 1);
+  assert.match(selected, /Remove bookmark · Trace a stack/);
+  const answer = await f.prepare(stackPath, "answer", { response: "46" });
+  const [a, b] = await Promise.all([f.send(stackPath, answer), f.send(stackPath, answer)]);
+  assert.equal(a, b);
+  for (let i = 0; i < 2; i++) {
+    const html = await f.read(prep);
+    withheld(html);
+    assert.equal(queue(html).match(/Review · Trace a stack/g).length, 1);
+    assert.match(queue(html), /1 missed in 1 attempt\./);
+    assert.match(queue(html), /Draw the stack after each operation/);
+    assert.match(queue(html), /Review on · 2028-02-29 IST/);
+    assert.match(html, /Resume · Order the crates/);
+  }
+  f.advance(1 / 60);
+  assert.match(queue(await f.read(prep)), /Due today · 2028-02-29 IST/);
+  assert.match(await f.read(prep), /Resume · Trace a stack/);
+  const schedule = await f.prepare(stackPath, "schedule", { due: "2028-03-01" });
+  await f.send(stackPath, schedule);
+  await f.send(stackPath, schedule);
+  const revised = queue(await f.read(prep));
+  assert.equal(revised.match(/2028-03-01 IST/g).length, 1);
+  assert.doesNotMatch(revised, /Due today/);
+  assert.equal(f.store.list("student-a").length, 1);
+  await f.send(stackPath, await f.prepare(stackPath, "retry", { response: "63" }));
+  await f.send(stackPath, await f.prepare(stackPath, "retry", { response: "63" }));
+  const view = await f.read(prep);
+  assert.match(view, /1 of 6 completed/);
+  assert.match(view, /Weighted completion · 20.0%/);
+  assert.match(view, /1 missed in 3 attempts/);
+  assert.doesNotMatch(view, /Draw the stack after each operation/);
+  assert.match(queue(view), /No active reviews/);
+  assert.equal((await f.read(prep + "?difficulty=intermediate")).match(/<article>/g).length, 3);
+  assert.equal((await f.read(prep + "?view=ready")).match(/<article>/g).length, 2);
+  assert.match(await f.read(prep + "?difficulty=intermediate&view=ready"), /No exercises match/);
+});
+
+test("P33 prior owner attempts, retired misses and reactivation retain evidence and the source on a smaller track", async t => {
+  const f = await placementFixture(t);
+  const counts = bank + "/counts-1";
+  const miss = await f.send(stackPath, await f.prepare(stackPath, "answer", { response: "0" }));
+  await f.send(counts, await f.prepare(counts, "answer", { response: "7" }));
+  await f.send(bank + "/kit-1", await f.prepare(bank + "/kit-1", "answer", { response: "695" }));
+  const v1 = await f.prepare(editPrep, "edit", pair);
+  const update = async body => {
+    const result = await f.request(f.a, editPrep, body);
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get("location"), prep);
+    return f.read(prep);
+  };
+  const partial = await update(v1);
+  assert.match(partial, /1 of 2 completed/);
+  assert.match(partial, /Weighted completion · 40.0%/);
+  assert.match(partial, /Local edition 02 · Revision 1/);
+  assert.match(partial, /One exercise at a time/);
+  assert.match(queue(partial), /Revision queue \(1\)/);
+  const only = await f.prepare(editPrep, "edit", { ...pair, order: "counts-1", edition: "03", logic: "0", data: "100" });
+  const done = await update(only);
+  assert.match(done, /Current track complete/);
+  assert.match(done, /1 of 1 completed/);
+  assert.match(done, /Weighted completion · 100.0%/);
+  assert.match(done, /Illustrative track · Fictional employer/);
+  assert.match(done, /Original P27 exercise.*SC-P27-1/);
+  assert.match(done, /Local edition 03 · Revision 2/);
+  assert.match(done, /Retired from this track[\s\S]*Trace a stack · 1 attempt/);
+  assert.match(queue(done), /No active reviews/);
+  assert.match(await f.read(miss), /Attempt 1 · Incorrect/);
+  assert.match(await f.read(bank + "?view=revision"), /Trace a stack/);
+  assert.match(await update(v1), /Local edition 03 · Revision 2/);
+  const restored = await update(await f.prepare(editPrep, "edit", pair));
+  assert.match(restored, /1 of 2 completed/);
+  assert.match(queue(restored), /Revision queue \(1\)/);
+  assert.equal(f.store.history("student-a", "stack-1").length, 1);
+});
+
+test("P33 projection keeps marked and scheduled P26 estimates, one IST review and recalculates after pause", async t => {
+  const f = await placementFixture(t);
+  const settings = { ...javaWeek, skill_sql: "unknown", skill_junit: "unknown", day0: "65" };
+  const week = await f.send(study, studyForm(await f.read(study), "approve", settings));
+  const complete = studyForm(await f.read(week), "complete");
+  const res = await f.request(f.a, week, complete);
+  assert.equal(res.status, 303);
+  const current = res.headers.get("location");
+  const before = f.study.read("student-a");
+  assert.match(spare(await f.read(prep)), /20 marked · 25 on plan · 0 practice · 20 suggested/);
+  const answer = await f.prepare(stackPath, "answer", { response: "1" });
+  await f.send(stackPath, answer);
+  await f.send(stackPath, answer);
+  f.advance(1 / 60);
+  const today = spare(await f.read(prep));
+  assert.match(today, /20 marked · 25 on plan · 10 practice · 10 suggested/);
+  assert.equal(today.match(/Trace a stack/g).length, 1);
+  assert.match(today, /Trace a stack<\/a>\s*· Review · 10 min/);
+  assert.equal((await f.read(study)).match(/Trace a stack/g).length, 1);
+  assert.deepEqual(f.study.read("student-a"), before);
+  const pause = studyForm(await f.read(current), "approve", { ...settings, ...timeLimits(0) });
+  assert.equal((await f.request(f.a, current, pause)).status, 303);
+  const paused = await f.read(prep);
+  assert.match(spare(paused), /Waiting for time/);
+  assert.doesNotMatch(spare(paused), /[1-9]\d* suggested/);
+  assert.match(queue(paused), /Revision queue \(1\)/);
+  assert.deepEqual(f.study.read("student-a").plan.completed, before.plan.completed);
+});
+
+test("P33 strict owner forms, stale and replay checks, origin, hidden answers, expiry and disabled modes", async t => {
+  const f = await placementFixture(t);
+  const initial = await f.read(editPrep);
+  const body = studyForm(initial, "edit", pair);
+  for (const invalid of [{ order: "stack-1 stack-1" }, { order: "counts-1 stack-1" }, { order: "<b>text</b>" },
+      { source: "external" }, { data: "0" }, { progression: "custom" }, { edition: "4" }]) {
+    const response = await f.request(f.a, editPrep, { ...body, ...invalid });
+    assert.equal(response.status, 422);
+    const html = await response.text();
+    withheld(html);
+    assert.match(html, /role="alert"/);
+    assert.doesNotMatch(html, /<b>text/);
+  }
+  assert.equal(f.study.prep.read("student-a").revision, 0);
+  for (const path of [prep + "?owner=student-b", prep + "?difficulty=other", prep + "?view=constructor",
+    prep + "?difficulty=basic&difficulty=basic", editPrep + "?revision=1"]) {
+    assert.equal((await f.request(f.a, path)).status, 400);
+  }
+  assert.equal((await f.request(f.a, editPrep, { ...body, owner: "student-b" })).status, 400);
+  assert.equal((await f.request(f.a, editPrep, { ...body, order: "x".repeat(2100) })).status, 413);
+  assert.equal((await f.request(f.a, editPrep, body, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(null, prep)).headers.get("location"), "/sign-in?returnTo=%2Fplacement%2Ftrack");
+  assert.equal((await f.request(null, editPrep, body)).status, 401);
+  assert.equal((await f.request(f.b, editPrep, body)).status, 409);
+  assert.equal((await f.request(await f.login("student-a"), editPrep, body)).status, 409);
+  const stale = await f.prepare(editPrep, "edit", pair);
+  const results = await Promise.all([body, body].map(data => f.request(f.a, editPrep, data)));
+  assert.deepEqual(results.map(r => r.status), [303, 303]);
+  assert.equal((await f.request(f.a, editPrep, stale)).status, 409);
+  assert.equal((await f.request(f.a, editPrep, { ...body, edition: "03" })).status, 409);
+  assert.equal(f.study.prep.read("student-a").revision, 1);
+  const mark = studyForm(await f.read(prep), "bookmark");
+  assert.equal((await f.request(f.b, stackPath, mark)).status, 409);
+  const attempt = await f.send(stackPath, await f.prepare(stackPath, "answer", { response: "63" }));
+  assert.match(await f.read(prep), /1 of 2 completed/);
+  assert.equal((await f.request(f.b, attempt)).status, 404);
+  const other = await f.read(prep, f.b);
+  withheld(other);
+  assert.match(other, /0 of 6 completed/);
+  assert.match(other, /Revision 0/);
+  assert.equal(f.study.prep.read("student-b").revision, 0);
+  f.expire();
+  assert.equal((await f.request(f.a, prep)).status, 303);
+  assert.equal((await f.request(f.a, editPrep, body)).status, 401);
+  for (const [env, flag] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, env, flag);
+    assert.equal((await off.request(null, prep)).status, 404);
+    assert.equal((await off.request(null, editPrep, body)).status, 404);
+  }
+});

@@ -53,7 +53,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
   router.use(auth.middleware);
   router.use("/progress", auth.requireOwner, progressRoutes(jobs, study, now));
   router.use("/interviews", auth.requireOwner, interviewRoutes(jobs, profiles, now, testInterview));
-  router.use("/placement", auth.requireOwner, placementRoutes(study.placement, now));
+  router.use("/placement", auth.requireOwner, placementRoutes(study, now));
   router.use("/study", auth.requireOwner, studyRoutes(study, profiles, now));
   router.use("/network", auth.requireOwner, networkRoutes(jobs, profiles, now));
   router.use("/social", auth.requireOwner, socialRoutes(profiles, social, now));

@@ -4,7 +4,7 @@ import { digest } from "./job.ts";
 import { difficulties, questions, source, topics, views, type Question } from "./placement.ts";
 import { initial, type Attempt, type Change, type Progress } from "./placement-store.ts";
 
-const css = `
+export const css = `
   body { width:min(91%,46rem); overflow-wrap:anywhere }
   main { padding:1.75rem 0 }
   h2 { font:normal 1.55rem Georgia,serif; margin:.6rem 0 }
@@ -24,7 +24,8 @@ const css = `
 `;
 const home = "/placement";
 const url = (id: string) => home + "/" + id;
-const nav = `<nav><a href="/account">Dashboard</a><a href="/study#practice-reviews">Weekly study plan</a></nav>`;
+const nav = `<nav><a href="/account">Dashboard</a><a href="/study#practice-reviews">Weekly study plan</a>
+  <a href="/placement/track">Company prep track</a></nav>`;
 const tag = (q: Question) => `${topics[q.topic]} · ${difficulties[q.difficulty]}`;
 
 export function reviewPanel(items: Progress[], today: string) {
@@ -36,16 +37,17 @@ export function reviewPanel(items: Progress[], today: string) {
       return q ? `<li><a href="${url(q.id)}">${escape(q.title)}</a> · ${dateLabel(item.due, today)}</li>` : "";
     }).join("")}</ul>` : "<p>No placement reviews scheduled.</p>"}
     <a href="/placement">Placement practice</a> · <a href="/placement?view=due">Review due questions</a>
+    <p><a href="/placement/track#calendar">Company prep in spare minutes</a> · View suggestions alongside these reviews.</p>
     </section>`;
 }
 
-function dateLabel(date: string, today: string) {
+export function dateLabel(date: string, today: string) {
   if (!date) return "No review scheduled";
   return `${date < today ? "Overdue" : date === today ? "Due today" : "Review on"} · ${date} IST`;
 }
 
 type Filters = { topic: string; difficulty: string; view: keyof typeof views };
-function options(values: Record<string, string>, current: string) {
+export function options(values: Record<string, string>, current: string) {
   return Object.entries(values).map(([key, text]) =>
     `<option value="${key}"${key === current ? " selected" : ""}>${text}</option>`).join("");
 }
@@ -128,8 +130,9 @@ export function answerPage(q: Question, item: Progress, view: Form, error = "") 
     ${retry ? `<a href="${url(q.id)}">Cancel retry</a>` : bookmark(view, item)}`, css);
 }
 
-function bookmark(view: Form, item: Progress) {
-  return item.bookmark ? form(view, "unbookmark", "Remove bookmark") : form(view, "bookmark", "Bookmark question");
+export function bookmark(view: Form, item: Progress, title = "") {
+  return item.bookmark ? form(view, "unbookmark", "Remove bookmark" + title)
+    : form(view, "bookmark", title ? "Bookmark" + title : "Bookmark question");
 }
 
 export function resultPage(q: Question, item: Progress, view: Form, history: Attempt[],

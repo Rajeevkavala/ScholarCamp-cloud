@@ -17,6 +17,7 @@ export type Change =
 type Input = { request: string; revision: number; change: Change };
 export interface PlacementStore {
   list(owner: string): Progress[];
+  countsOn(owner: string, utcDate: string): Map<string, number>;
   history(owner: string, question: string, id?: string): Attempt[];
   write(owner: string, question: Question, input: Input, expires: number): string | 409 | 422 | 401;
 }
@@ -56,6 +57,9 @@ export function localPlacement(run: <T>(fn: (db: DatabaseSync) => T) => T, now: 
 
   return {
     list: owner => access(db => db.prepare(scores + " GROUP BY s.question").all(owner) as Progress[]),
+    countsOn: (owner, date) => access(db => new Map(db.prepare(`SELECT question, COUNT(*) AS n
+      FROM placement_answers WHERE owner=? AND substr(at,1,10)=? GROUP BY question`)
+      .all(owner, date).map(row => [String(row.question), Number(row.n)]))),
     // The selected attempt and up to ten predecessors. The last link opens
     // the next slice without a client-supplied offset.
     history: (owner, question, id) => access(db => db.prepare(`SELECT id,ordinal,response,correct AS "right",at

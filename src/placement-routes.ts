@@ -4,7 +4,9 @@ import { digest } from "./job.ts";
 import { difficulties, indiaDay, questions, topics, views } from "./placement.ts";
 import { keyFor } from "./placement-keys.ts";
 import { answerPage, bankPage, basis, resultPage } from "./placement-page.ts";
-import { initial, type Change, type PlacementStore } from "./placement-store.ts";
+import { initial, type Change } from "./placement-store.ts";
+import { prepRoutes } from "./prep-routes.ts";
+import type { StudyStore } from "./study-store.ts";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
@@ -20,7 +22,8 @@ function parseChange(body: Record<string, string>): Change | undefined {
   if (count === 4 && (action === "bookmark" || action === "unbookmark" || action === "clear")) return { action };
 }
 
-export function placementRoutes(store: PlacementStore, now: () => number) {
+export function placementRoutes(study: StudyStore, now: () => number) {
+  const store = study.placement;
   const router = express.Router({ strict: true, caseSensitive: true });
   router.use((_req, res, next) => {
     res.set({
@@ -29,6 +32,7 @@ export function placementRoutes(store: PlacementStore, now: () => number) {
     });
     next();
   });
+  router.use("/track", prepRoutes(study, now));
   const parse = express.urlencoded({ extended: false, inflate: false, limit: "1kb", parameterLimit: 6 });
 
   router.get("/", (req, res) => {
