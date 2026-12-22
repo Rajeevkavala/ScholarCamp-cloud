@@ -10,6 +10,7 @@ import { leverSource } from "./lever.ts";
 import { localSearches, recordMatches, type SearchStore } from "./search-store.ts";
 import { localFeed, type FeedStore } from "./feed-store.ts";
 import { localPreviews, type PreviewStore } from "./preview-store.ts";
+import { localOffers, type OfferStore } from "./offer-store.ts";
 import { localInterviews, type InterviewStore } from "./interview-store.ts";
 import { localReferrals, type ReferralStore } from "./referral-store.ts";
 import { localNetwork, type NetworkStore } from "./network-store.ts";
@@ -32,6 +33,7 @@ export interface JobStore extends DiscoveryStore, CoverageStore {
   previews: PreviewStore;
   network: NetworkStore;
   referrals: ReferralStore;
+  offers: OfferStore;
   interviews: InterviewStore;
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
@@ -76,6 +78,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
     previews: localPreviews(run, directory, now),
     network: localNetwork(run, directory, now),
     referrals: localReferrals(run, directory, now),
+    offers: localOffers(run, now),
     interviews: localInterviews(run, directory, now),
     ...localDiscovery(run, now),
     ...localCoverage(run),
