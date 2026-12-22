@@ -17,6 +17,7 @@ export const usesResume = (status: Status) => status === "Preparing" || status =
 export function jobSnapshot(item: Opportunity) {
   const { title, employer, postingId, location, sourceUrl, deadline } = item.listing;
   return { id: item.id, title, employer, postingId, location, sourceUrl, deadline,
+    ...(item.feed && { feedPost: item.feed.post }),
     originalUrl: item.originalUrl, importedAt: item.importedAt, savedAt: item.savedAt,
     listing: digest(item.listing) };
 }

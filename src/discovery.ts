@@ -1,4 +1,5 @@
 import { amount, choices, year, years, type Listing } from "./job.ts";
+import type { FeedInfo } from "./feed-store.ts";
 
 export const root = "/jobs/discover";
 export const pageSize = 5;
@@ -16,6 +17,7 @@ export const options: Partial<Record<Input, string[]>> = {
 };
 export const views = { active: "Active jobs", saved: "Saved jobs", all: "All jobs" };
 export type Opportunity = {
+  feed?: FeedInfo;
   id: string; listing: Listing; originalUrl: string; importedAt: string | null; savedAt: string | null;
 };
 export type Results = { items: Opportunity[]; total: number; page: number };

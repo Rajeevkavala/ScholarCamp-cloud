@@ -486,6 +486,157 @@ test("P09 writes require a same-origin session and explicit actions, with no pro
   assert.deepEqual(readdirSync(prod.directory), []);
 });
 
+const feedPath = "/jobs/feed";
+const orchard = { company: "Example Orchard Studio" };
+const feedRun = async (f, cookie, scenario = "original") => {
+  const res = await f.request(cookie, feedPath, { scenario });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), feedPath);
+  return readPage(f.request, cookie, feedPath);
+};
+function feedRows(store, owner = "student-a", filters = {}) {
+  return store.search(owner, { ...orchard, ...filters }, "2026-08-15").items
+    .sort((a, b) => a.listing.postingId.localeCompare(b.listing.postingId));
+}
+
+test("P19 replay leaves snapshots identical, one revised ID keeps the prior bookmark, review, letter and attempt", async t => {
+  const f = await fixture(t), a = await f.login(), store = f.store;
+  const get = path => readPage(f.request, a, path);
+  assert.match(await get(feedPath), /Off · No sample loaded/);
+  assert.equal(feedRows(store).length, 0);
+  assert.match(await feedRun(f, a), /Complete list received/);
+  const rows = feedRows(store);
+  assert.deepEqual(rows.map(row => row.listing.postingId), ["73101", "73102"]);
+  f.advance(1);
+  await feedRun(f, a);
+  assert.deepEqual(feedRows(store), rows);
+  const first = rows[0], job = first.id, path = discover + "/" + job;
+  const html = await get(path);
+  assert.match(html, /&lt;p&gt;Build a Java catalogue/);
+  assert.doesNotMatch(html, /<p>Build a Java catalogue/);
+  assert.match(html, /11:30:00\+05:30/);
+  assert.match(html, /Posted · Unknown/);
+  assert.match(html, /Deadline · Unknown/);
+  assert.equal((await f.request(a, path + "/saved", { action: "save" })).status, 303);
+  const version = sampleVersion(f.directory);
+  const report = await f.request(a, `/jobs/${job}/coverage`, { base: "", version, required: "Java", preferred: "" });
+  assert.equal(report.status, 303);
+  const attempt = await track(f, a, job);
+  const edit = `/jobs/${job}/letters/edit/${version}?attempt=${attempt.id}`;
+  const basis = (await get(edit)).match(/name="basis" value="([^"]+)"/)[1];
+  const letter = await f.request(a, edit, { action: "save", text: "My private sample", basis });
+  assert.equal(letter.status, 303);
+  const prior = [store.review("student-a", job), attempt.read(), store.letters.list("student-a", job)];
+  const bookmark = store.bookmarks("student-a")[0];
+  f.advance(1);
+  await feedRun(f, a, "changed");
+  const reopened = localJobs(f.directory);
+  const [revised, same] = feedRows(reopened);
+  assert.deepEqual(same, rows[1]);
+  assert.equal(revised.feed.post, first.feed.post);
+  assert.equal(revised.feed.revision, 2);
+  assert.equal(revised.feed.previous, job);
+  assert.equal(revised.listing.title, "Orchard developer II");
+  assert.equal(revised.feed.bookmark, job);
+  assert.deepEqual(reopened.opportunity("student-a", job).listing, first.listing);
+  assert.deepEqual([reopened.review("student-a", job), attempt.read(), reopened.letters.list("student-a", job)], prior);
+  assert.equal(reopened.review("student-a", revised.id), undefined);
+  assert.match(await get(letter.headers.get("location")), /My private sample/);
+  assert.match(await get(report.headers.get("location")), /Orchard developer/);
+  assert.match(await get(path), /Historical snapshot/);
+  assert.equal((await f.request(a, tracking(revised.id))).headers.get("location"), attempt.path);
+  assert.equal((await f.request(a, tracking(revised.id), initial())).status, 409);
+  assert.equal(attempt.read().current.appliedOn, null);
+  assert.ok(reopened.setSaved("student-a", revised.id, true));
+  const saved = reopened.bookmarks("student-a");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].id, job);
+  assert.equal(saved[0].savedAt, bookmark.savedAt);
+  assert.match(await feedRun(f, a, "original"), /Older source data · Last complete list kept/);
+  assert.deepEqual(feedRows(reopened), [revised, same]);
+  assert.match(await feedRun(f, a, "empty"), /Successful empty list/);
+  assert.equal(feedRows(reopened).length, 0);
+  assert.match(await get(path), /No longer in the latest list/);
+  assert.equal(feedRows(reopened, "student-a", { view: "saved" })[0].id, job);
+  assert.equal(reopened.feed.status("student-a").count, 0);
+  await feedRun(f, a, "changed");
+  assert.deepEqual(feedRows(reopened), [revised, same]);
+  assert.equal((await attempt.post(change("Withdrawn", 1))).status, 303);
+  const closed = attempt.read();
+  const next = await track(f, a, revised.id);
+  const reverse = change("undo", 2, { target: 2, reason: "Synthetic correction" });
+  assert.equal((await attempt.post(reverse)).status, 409);
+  assert.deepEqual(attempt.read(), closed);
+  assert.equal(next.read().current.status, "Saved");
+});
+
+test("P19 feed and identical manual imports stay separate, strict unknown filters and failure timestamps survive restart", async t => {
+  const f = await fixture(t), a = await f.login();
+  await feedRun(f, a);
+  const rows = feedRows(f.store);
+  const first = rows[0];
+  const manual = { ...first.listing, sourceUrl: first.originalUrl, description: "Manual synthetic wording", requiredSkills: "Java" };
+  const { id } = await f.submit(a, manual);
+  assert.equal((await f.submit(a, manual)).id, id);
+  assert.notEqual(first.id, id);
+  assert.equal(f.store.list("student-a").length, 1);
+  const results = filters => feedRows(f.store, "student-a", filters);
+  assert.equal(results({}).length, 3);
+  assert.equal(results({ location: "Hyderabad" }).length, 2);
+  assert.deepEqual(results({ keyword: "catalogue" }).map(row => row.id), [first.id]);
+  assert.deepEqual(results({ technology: "Java" }).map(row => row.id), [id]);
+  for (const filter of [{ age: "30" }, { salary: "0", currency: "INR", period: "Annual" }, { experience: "0" }]) {
+    assert.equal(results(filter).length, 0);
+  }
+  const previous = f.store.feed.status("student-a");
+  f.advance(2);
+  assert.match(await feedRun(f, a, "limited"), /Rate limited \(429\) · Last complete list kept/);
+  f.advance(1);
+  assert.match(await feedRun(f, a, "partial"), /Incomplete response · Last complete list kept/);
+  const reopened = localJobs(f.directory);
+  const status = reopened.feed.status("student-a");
+  assert.equal(status.status, "partial");
+  assert.equal(status.retrieved, previous.retrieved);
+  assert.ok(status.checked > previous.checked);
+  assert.deepEqual(feedRows(reopened).filter(row => row.feed), rows);
+  assert.equal(reopened.read("student-a", id).listing.description, manual.description);
+});
+
+test("P19 owner, origin, expiry and demo gates isolate refreshes and forbid board or URL selection", async t => {
+  const f = await fixture(t), a = await f.login(), b = await f.login("student-b");
+  const body = { scenario: "original" };
+  for (const input of [{}, { ...body, owner: "student-b" }, { ...body, url: "https://example.invalid" },
+    { ...body, board: "another" }, { scenario: "unknown" }, { scenario: "constructor" }]) {
+    assert.equal((await f.request(a, feedPath, input)).status, 400);
+  }
+  assert.equal((await f.request(null, feedPath, body)).status, 401);
+  assert.equal((await f.request(a, feedPath, body, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(a, feedPath + "?url=sample", body)).status, 400);
+  assert.equal(f.store.feed.status("student-a").sequence, 0);
+  await feedRun(f, a);
+  const row = feedRows(f.store)[0];
+  const path = discover + "/" + row.id;
+  assert.equal((await f.request(a, path + "/saved", { action: "save" })).status, 303);
+  assert.match(await readPage(f.request, b, feedPath), /No sample loaded/);
+  assert.deepEqual(feedRows(f.store, "student-b"), []);
+  await feedRun(f, b);
+  const other = feedRows(f.store, "student-b")[0];
+  assert.notEqual(other.id, row.id);
+  assert.equal(other.savedAt, null);
+  assert.equal((await f.request(b, path)).status, 404);
+  assert.equal((await f.request(b, path + "/saved", { action: "unsave" })).status, 404);
+  assert.equal((await f.request(b, tracking(row.id))).status, 404);
+  await feedRun(f, b, "empty");
+  assert.equal(feedRows(f.store).length, 2);
+  assert.equal(f.store.bookmarks("student-a").length, 1);
+  f.advance(31);
+  assert.equal((await f.request(a, feedPath, body)).status, 401);
+  const prod = await fixture(t, "production");
+  assert.equal((await prod.request(null, feedPath)).status, 404);
+  assert.equal((await prod.request(null, feedPath, body)).status, 404);
+  assert.deepEqual(readdirSync(prod.directory), []);
+});
+
 const tracker = "/jobs/applications";
 const tracking = id => tracker + "/job/" + id;
 const change = (action, revision, extra = {}) => ({

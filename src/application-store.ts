@@ -78,6 +78,11 @@ function record(db: DatabaseSync, owner: string, dest: Destination, input: Comma
   }
   const current = summary([...history, event]);
   const active = Number(!closed(current.status));
+  // Guard both creation and reversal of a closing event across snapshots.
+  if (active && job.feedPost && db.prepare(`SELECT 1 FROM applications WHERE owner = ? AND active = 1
+      AND job_id <> ? AND json_extract(job, '$.feedPost') = ?`).get(owner, job.id, job.feedPost)) {
+    return { error: 409, message: "This post is already tracked under another snapshot. Open the tracker." };
+  }
   const id = existing?.id ?? randomUUID();
   if (creating) {
     db.prepare(`INSERT INTO applications (owner,id,job_id,attempt,job,revision,current,active)

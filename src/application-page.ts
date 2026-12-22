@@ -99,7 +99,7 @@ export function trackerPage(view: "board" | "table", rows: Row[], bookmarks: Job
 function metadata(job: JobSnapshot) {
   return `<section class="panel"><h2>Job details</h2>
     <p><a href="/jobs/discover/${job.id}">${escape(job.title)} · ${escape(job.employer)}</a></p>
-    <p class="hint">${job.importedAt ? "Manual · Unverified" : "Synthetic example"} · Revision ${job.listing.slice(0, 10)}</p>
+    <p class="hint">${job.feedPost ? "Synthetic Greenhouse" : job.importedAt ? "Manual · Unverified" : "Synthetic example"} · Revision ${job.listing.slice(0, 10)}</p>
     <dl><dt>Location</dt><dd>${escape(job.location || "Unknown")}</dd>
       <dt>Posting ID</dt><dd>${escape(job.postingId || "Unknown")}</dd>
       <dt>Deadline</dt><dd>${escape(job.deadline || "Unknown")}</dd>

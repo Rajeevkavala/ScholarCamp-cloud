@@ -13,11 +13,11 @@ export type Sources = { profiles: ProfileStore; resumes: ResumeStore; versions: 
 // One candidate per opening. Tracking takes precedence over the bookmark,
 // including after closure. A new Saved / Preparing attempt makes it actionable again.
 function applicationSummary(rows: Row[], saved: Opportunity[], today: string) {
-  const tracked = new Set(rows.map(r => r.job.id));
+  const tracked = new Set(rows.map(r => r.job.feedPost ?? r.job.id));
   const pending = [
     ...rows.filter(r => r.current.status === "Saved" || r.current.status === "Preparing")
       .map(r => ({ job: r.job, href: "/jobs/applications/" + r.id, status: r.current.status })),
-    ...saved.filter(item => !tracked.has(item.id))
+    ...saved.filter(item => !tracked.has(item.feed?.post ?? item.id))
       .map(({ id, listing: { title, employer, deadline } }) => ({
         job: { id, title, employer, deadline }, href: "/jobs/discover/" + id + "?view=saved", status: "Bookmark",
       })),

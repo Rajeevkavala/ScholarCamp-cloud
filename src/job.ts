@@ -35,7 +35,7 @@ const trackers = new Set(["utm_source", "utm_medium", "utm_campaign", "utm_term"
   "gclid", "fbclid", "msclkid"]);
 const flat = (value: string) => value.trim().replace(/\s+/gu, " ");
 
-function normalizeUrl(value: string) {
+export function normalizeUrl(value: string) {
   // Preserve unknown keys, their order and encoding, and application fragments.
   const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
   if (!authority || authority.includes("@") || /[\s\\<>"\p{Cc}\p{Cf}]/u.test(value)) return;

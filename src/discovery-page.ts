@@ -79,11 +79,12 @@ function filterForm(f: Filters) {
 }
 
 function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
-  const { listing: job, originalUrl, savedAt, importedAt, id } = item;
+  const { listing: job, originalUrl, savedAt, importedAt, id, feed } = item;
   const query = escape(queryString(f));
   const path = root + "/" + encodeURIComponent(id);
   const title = escape(job.title);
-  const source = importedAt ? "Manual · Unverified" : "Synthetic example";
+  const source = feed ? "Synthetic Greenhouse · Unverified" : importedAt ? "Manual · Unverified" : "Synthetic example";
+  const other = feed?.bookmark && feed.bookmark !== id ? feed.bookmark : null;
   const age = job.postedOn ? ageDays(today, job.postedOn) : null;
   const freshness = age === null ? "Unknown" : age === 0 ? "Today" : age === 1 ? "1 day ago" : age + " days ago";
   const closed = expired(job, today);
@@ -94,13 +95,19 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
   return `<article aria-labelledby="title-${id}"${detail ? ' class="detail"' : ""}>
     <div class="tools"><span class="badge">${source}</span>
       ${detail ? `<span id="bookmark" tabindex="-1" role="status" class="${savedAt ? "saved" : ""}">
-        ${savedAt ? "Saved · " + escape(savedAt.slice(0, 10)) : "Not saved"}</span>`
+        ${savedAt ? "Saved · " + escape(savedAt.slice(0, 10)) : other ? "Another snapshot saved" : "Not saved"}</span>`
         : savedAt ? `<span class="saved">Saved · ${escape(savedAt.slice(0, 10))}</span>` : ""}</div>
     ${detail ? `<h2 id="title-${id}">${title}</h2>` :
       `<h3 id="title-${id}"><a href="${path}${query}">${title}</a></h3>`}
     <p><strong>${escape(job.employer)}</strong> · ${escape(job.location || "Location unknown")} · ${escape(job.workMode || "Work mode unknown")}</p>
     <p class="hint">Posted · ${freshness}${job.postedOn ? " (" + escape(job.postedOn) + ")" : ""}
       ${importedAt ? " · Imported " + escape(importedAt.slice(0, 10)) : ""}</p>
+    ${feed ? `<p class="hint">Post ${escape(job.postingId)} · Snapshot ${feed.revision}
+      · <a href="/jobs/feed">Source status</a><br>Updated by source · ${escape(feed.updatedAt)}
+      <br>Snapshot retrieved · ${escape(feed.retrieved)}</p>
+      ${!feed.listed ? '<p class="expired">No longer in the latest list</p>' : ""}
+      ${feed.latest !== id ? `<p>Historical snapshot · <a href="${root}/${feed.latest}">View latest snapshot</a></p>` : ""}
+      ${detail && feed.previous ? `<a href="${root}/${feed.previous}">View previous snapshot</a>` : ""}` : ""}
     <p class="${closed ? "expired" : ""}">${closed ? "Expired" : "Deadline"} · ${escape(job.deadline || "Unknown")}</p>
     <dl class="facts">
       ${fact("Pay", pay)}${fact("Graduation rules", job.graduation)}
@@ -114,8 +121,9 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
     <p class="source">Original URL · <span dir="auto">${escape(originalUrl || "Unknown")}</span></p>
     <form method="post" class="tools" action="${path}/saved${query}" aria-label="Save settings for ${title}">
       <input type="hidden" name="back" value="${detail ? "detail" : "results"}">
-      <button name="action" value="${savedAt ? "unsave" : "save"}"${savedAt ? ' class="secondary"' : ""}>
-        ${savedAt ? "Unsave job" : "Save job"}</button>
+      ${other ? `<a href="${root}/${other}">Open saved snapshot to unsave</a>` :
+        `<button name="action" value="${savedAt ? "unsave" : "save"}"${savedAt ? ' class="secondary"' : ""}>
+          ${savedAt ? "Unsave job" : "Save job"}</button>`}
       ${detail && importedAt ? `<a href="/jobs/${id}">Review original submissions</a>` : ""}
     </form>
   </article>`;
@@ -132,7 +140,8 @@ export function resultsPage(results: Results, filters: Filters, today: string) {
     ? "No saved jobs match. Save a job or clear your filters." : "No jobs match. Try removing a filter.";
   return page("Find opportunities", `
     <nav aria-label="Opportunities"><a href="/account">← Back to account</a><a href="/jobs">Import a job</a><a href="#results">Skip to results</a></nav>
-    <p>Browse your private imports and synthetic examples. Source addresses are shown as text only.</p>
+    <p>Browse your private imports and synthetic examples. Source addresses are shown as text only.
+      <a href="/jobs/feed">Synthetic Greenhouse feed</a></p>
     <nav class="tabs" aria-label="Job lists">${tabs.join("")}</nav>
     <div class="layout">${filterForm(filters)}
       <section id="results" tabindex="-1" aria-labelledby="matches">

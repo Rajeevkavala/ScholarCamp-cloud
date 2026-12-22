@@ -47,8 +47,8 @@ export function applicationRoutes(jobs: JobStore, versions: VersionStore, now: (
     if (Object.keys(req.query).some(k => k !== "view") || (view !== "table" && view !== "board")) return res.sendStatus(400);
     const { owner } = res.locals;
     const rows = store.list(owner);
-    const tracked = new Set(rows.map(r => r.job.id));
-    const bookmarks = jobs.bookmarks(owner).filter(item => !tracked.has(item.id)).map(jobSnapshot);
+    const tracked = new Set(rows.map(r => r.job.feedPost ?? r.job.id));
+    const bookmarks = jobs.bookmarks(owner).filter(item => !tracked.has(item.feed?.post ?? item.id)).map(jobSnapshot);
     res.send(trackerPage(view, rows, bookmarks));
   });
 
@@ -57,6 +57,11 @@ export function applicationRoutes(jobs: JobStore, versions: VersionStore, now: (
     const item = jobs.opportunity(res.locals.owner, req.params.job);
     if (!item) return res.sendStatus(404);
     const latest = store.list(res.locals.owner, item.id)[0];
+    const post = item.feed?.post;
+    if (post) {
+      const active = store.list(res.locals.owner).find(row => row.job.feedPost === post && !closed(row.current.status));
+      if (active) return res.redirect(303, root + "/" + active.id);
+    }
     if (latest && !closed(latest.current.status)) return res.redirect(303, root + "/" + latest.id);
     res.send(startPage(jobSnapshot(item), latest, utcDay(now())));
   });
