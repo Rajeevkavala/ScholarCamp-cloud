@@ -5,6 +5,8 @@ import type { ProfileStore } from "./profile-store.ts";
 import { catalog, roles, topics, type Lesson, type Role } from "./study-catalog.ts";
 import { available, budgetKeys, choices, evidenceFor, summary, type Plan } from "./study.ts";
 import type { StudyStore, Version } from "./study-store.ts";
+import type { Progress } from "./placement-store.ts";
+import { reviewPanel } from "./placement-page.ts";
 
 const css = `
   body { width:min(91%,52rem); overflow-wrap:anywhere }
@@ -132,7 +134,8 @@ function week(version: Version, today: string, view?: Form) {
 }
 
 export function studyPage(view: Form, profile: ReturnType<ProfileStore["confirmed"]>,
-  version: Version | undefined, recent: ReturnType<StudyStore["recent"]>, reviewing: boolean) {
+  version: Version | undefined, recent: ReturnType<StudyStore["recent"]>, reviewing: boolean,
+  practice: Progress[], localDay: string) {
   const old = version && version.id !== recent[0]?.id;
   const stale = version && version.plan.profile !== view.profile;
   return page("Weekly study plan", `<nav><a href="/account">Dashboard</a><a href="/study">Current plan</a>
@@ -142,6 +145,7 @@ export function studyPage(view: Form, profile: ReturnType<ProfileStore["confirme
       : stale ? '<p role="alert">Confirmed profile changed. Review your gaps and approve a fresh week before continuing.</p>'
       : reviewing ? '<p role="status">Review only. Your saved week stays unchanged until approval.</p>' : ""}
     ${version && !reviewing ? week(version, old ? version.at.slice(0, 10) : view.today, old || stale ? undefined : view) : ""}
+    ${old ? "" : reviewPanel(practice, localDay)}
     ${old ? "" : setup(view, profile, version?.plan)}
     ${recent.length ? `<section><h2>Recent changes</h2><ol>${recent.map(e => `<li>
       <a href="/study/${e.id}">Open plan V${e.revision}</a> · ${e.at}<p>${escape(e.reason)}</p></li>`).join("")}</ol></section>` : ""}`, css);

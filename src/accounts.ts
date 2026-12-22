@@ -19,6 +19,7 @@ import type { SocialStore } from "./social-store.ts";
 import { socialRoutes } from "./social-routes.ts";
 import { networkRoutes } from "./network-routes.ts";
 import { studyRoutes } from "./study-routes.ts";
+import { placementRoutes } from "./placement-routes.ts";
 import type { StudyStore } from "./study-store.ts";
 
 // A single local, synthetic identity provider. Every app gets its own records,
@@ -46,6 +47,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
+  router.use("/placement", auth.requireOwner, placementRoutes(study.placement, now));
   router.use("/study", auth.requireOwner, studyRoutes(study, profiles, now));
   router.use("/network", auth.requireOwner, networkRoutes(jobs, profiles, now));
   router.use("/social", auth.requireOwner, socialRoutes(profiles, social, now));

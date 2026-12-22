@@ -8,6 +8,8 @@ import { test } from "node:test";
 import { createApp } from "../src/server.ts";
 import { localProfiles } from "../src/profile-store.ts";
 import { localStudy } from "../src/study-store.ts";
+import { questions } from "../src/placement.ts";
+import { keyFor } from "../src/placement-keys.ts";
 
 const student = {
   degree: "B.Tech", branch: "Computer Science", college: "Example College", year: "2027",
@@ -537,4 +539,212 @@ test("P26 bounded data, foreign IDs, same-session forms, expiry, production and 
     assert.equal((await off.request(null, study)).status, 404);
     assert.equal((await off.request(null, path, complete)).status, 404);
   }
+});
+
+const bank = "/placement";
+const stackPath = bank + "/stack-1";
+const localMidnight = Date.parse("2028-02-28T18:30:00Z");
+
+async function placementFixture(t, at = localMidnight - 1000) {
+  const f = await fixture(t, "development", "1", at);
+  const a = await f.login("student-a"), b = await f.login("student-b");
+  const read = async (path, who = a) => {
+    const res = await f.request(who, path);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+    const html = await res.text();
+    assert.doesNotMatch(html, /<script|<iframe|<link |(?:action|href|src)="https?:/i);
+    return html;
+  };
+  const send = async (path, body, who = a) => {
+    const res = await f.request(who, path, body);
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.ok(res.headers.get("location").startsWith(path));
+    return res.headers.get("location");
+  };
+  const prepare = async (path, action, extra = {}, who = a) =>
+    studyForm(await read(path + (action === "retry" ? "/retry" : ""), who), action, extra);
+  return { ...f, a, b, read, send, prepare, store: f.study.placement };
+}
+
+function withheld(html) {
+  assert.doesNotMatch(html, /Correct answer ·|id="result"|id="attempts"|data-answer|data-solution|<!--|<script/);
+  for (const q of questions) assert.ok(!html.includes(keyFor(q).explanation));
+}
+
+test("P27 all ten owner gates withhold solutions in raw pages, invalid answers, retries and direct paths", async t => {
+  const f = await placementFixture(t);
+  const index = await f.read(bank);
+  withheld(index);
+  assert.match(index, /Original P27 exercise/);
+  assert.equal(index.match(/<article>/g).length, 10);
+  for (const path of ["/src/placement-keys.ts", "/placement-keys.ts", bank + "/keys", bank + "/answers.js",
+      bank + "/stack-1/solution", bank + "/stack-1/retry"]) {
+    const res = await f.request(f.a, path);
+    assert.equal(res.status, 404);
+    withheld(await res.text());
+  }
+  for (const q of questions) {
+    const path = bank + "/" + q.id;
+    const page = await f.read(path);
+    withheld(page);
+    assert.deepEqual(Object.keys(controls(page)).sort(), ["action", "basis", "request", "revision"]);
+    assert.doesNotMatch(page, /name="response"[^>]*value=|name="(?:solution|key|correct)"/);
+    const invalid = await f.request(f.a, path, studyForm(page, "answer", { response: "<invalid>" }));
+    assert.equal(invalid.status, 422);
+    withheld(await invalid.text());
+    const bookmark = await f.send(path, studyForm(page, "bookmark"));
+    withheld(await f.read(bookmark));
+    const correct = keyFor(q).answer;
+    const response = q.format === "letters" ? correct.toUpperCase() : "0" + correct;
+    const result = await f.send(path, await f.prepare(path, "answer", { response }));
+    const html = await f.read(result);
+    assert.match(html, /Attempt 1 · Correct/);
+    for (const other of questions) assert.equal(html.includes(keyFor(other).explanation), other.id === q.id);
+    withheld(await f.read(path + "/retry"));
+    withheld(await f.read(path, f.b));
+    assert.equal((await f.request(f.b, result)).status, 404);
+  }
+  assert.match(await f.read(bank), /10 of 10 completed/);
+  assert.deepEqual(f.store.list("student-b"), []);
+});
+
+test("P27 correct, wrong, correct with bookmark, separate counts, filters and exact retry after later attempts", async t => {
+  const f = await placementFixture(t);
+  const bookmark = await f.prepare(stackPath, "bookmark");
+  const stale = await f.prepare(stackPath, "answer", { response: "63" });
+  await f.send(stackPath, bookmark);
+  await f.send(stackPath, bookmark);
+  assert.equal((await f.request(f.a, stackPath, stale)).status, 409);
+  assert.match(await f.read(bank + "?topic=dsa&difficulty=basic&view=bookmarks"), /Trace a stack/);
+  assert.match(await f.read(bank + "?topic=dsa&difficulty=intermediate"), /No questions match/);
+  assert.match(await f.read(bank), /Total attempts · 0/);
+  const first = await f.prepare(stackPath, "answer", { response: "63" });
+  const [result, copy] = await Promise.all([f.send(stackPath, first), f.send(stackPath, first)]);
+  assert.equal(copy, result);
+  assert.match(await f.read(result), /Attempt 1 · Correct/);
+  assert.equal((await f.request(f.a, stackPath, { ...first, response: "64" })).status, 409);
+  assert.match(await f.read(bank + "?view=mistakes"), /No questions match/);
+  const retry = await f.prepare(stackPath, "retry", { response: "46" });
+  const wrong = await f.send(stackPath, retry);
+  assert.match(await f.read(wrong), /Attempt 2 · Incorrect/);
+  assert.match(await f.read(bank), /1 of 10 completed/);
+  assert.match(await f.read(bank + "?view=mistakes"), /Needs revision/);
+  assert.match(await f.read(bank + "?view=revision"), /2028-02-29 IST/);
+  const answer = await f.prepare(stackPath, "retry", { response: "63" });
+  const last = await f.send(stackPath, answer);
+  assert.equal(await f.send(stackPath, answer), last);
+  assert.equal(await f.send(stackPath, retry), wrong);
+  assert.equal(await f.send(stackPath, first), result);
+  assert.match(await f.read(stackPath), /Attempt 3 · Correct/);
+  assert.match(await f.read(wrong), /Attempt 2 · Incorrect/);
+  const index = await f.read(bank + "?view=mistakes");
+  assert.match(index, /1 of 10 completed/);
+  assert.match(index, /Distinct questions answered · 1 · Total attempts · 3/);
+  assert.match(index, /Latest correct · Attempts 3 · Mistakes 1 · Bookmarked/);
+  assert.match(await f.read(bank + "?view=revision"), /No questions match/);
+  const history = f.store.history("student-a", "stack-1");
+  assert.deepEqual(history.map(row => row.right), [1, 0, 1]);
+  assert.equal(new Set(history.map(row => row.id)).size, 3);
+  await f.send(stackPath, await f.prepare(stackPath, "unbookmark"));
+  assert.match(await f.read(bank + "?view=bookmarks"), /No questions match/);
+  assert.equal(f.store.list("student-a")[0].attempts, 3);
+});
+
+test("P27 live IST boundary, one editable review and unchanged P26 UTC progress and limits", async t => {
+  const f = await placementFixture(t);
+  const week = await f.send(study, studyForm(await f.read(study), "approve", javaWeek));
+  const mark = studyForm(await f.read(week), "complete");
+  assert.equal((await f.request(f.a, week, mark)).status, 303);
+  const before = f.study.read("student-a");
+  assert.equal(before.plan.completed.length, 1);
+  await f.send(stackPath, await f.prepare(stackPath, "answer", { response: "46" }));
+  assert.match(await f.read(bank + "?view=due"), /No questions match/);
+  assert.match(await f.read(study), /Review on · 2028-02-29 IST/);
+  f.advance(1 / 60);
+  assert.match(await f.read(bank + "?view=due"), /Due today · 2028-02-29 IST/);
+  assert.match(await f.read(study), /Today is 2028-02-28/);
+  assert.match(await f.read(study), /Due today · 2028-02-29 IST/);
+  assert.doesNotMatch(await f.read(study, f.b), /Trace a stack/);
+  f.advance(1 / 60);
+  await f.send(stackPath, await f.prepare(stackPath, "retry", { response: "1" }));
+  assert.match(await f.read(study), /Review on · 2028-03-01 IST/);
+  const schedule = await f.prepare(stackPath, "schedule", { due: "2028-03-02" });
+  for (const due of ["2028-02-28", "2028-02-30", "2028-03-04T00:00Z", "2100-01-01"]) {
+    assert.equal((await f.request(f.a, stackPath, { ...schedule, due })).status, 422);
+  }
+  await f.send(stackPath, schedule);
+  await f.send(stackPath, schedule);
+  const panel = await f.read(study);
+  assert.equal(panel.match(/2028-03-02 IST/g).length, 1);
+  assert.doesNotMatch(panel, /2028-03-01 IST/);
+  await f.send(stackPath, await f.prepare(stackPath, "clear"));
+  assert.match(await f.read(study), /No placement reviews scheduled/);
+  assert.deepEqual(f.study.read("student-a"), before);
+});
+
+test("P27 question, attempt and session binding, bad inputs, expiry and disabled production", async t => {
+  const f = await placementFixture(t);
+  const first = await f.prepare(stackPath, "answer", { response: "63" });
+  const other = bank + "/counts-1";
+  for (const path of [bank + "?topic=fake", bank + "?topic=dsa&topic=sql", bank + "?difficulty=other",
+      bank + "?view=constructor", stackPath + "?show=solution"]) {
+    assert.equal((await f.request(f.a, path)).status, 400);
+  }
+  for (const edits of [{ owner: "student-b" }, { action: "grade" }, { correct: "1" }, { revision: "-1" }]) {
+    assert.equal((await f.request(f.a, stackPath, { ...first, ...edits })).status, 400);
+  }
+  for (const response of ["", "-1", "1.5", "1 + 2", "1".repeat(9), "test"]) {
+    assert.equal((await f.request(f.a, stackPath, { ...first, response })).status, 422);
+  }
+  assert.equal((await f.request(f.a, stackPath, { ...first, response: "1".repeat(1400) })).status, 413);
+  assert.equal((await f.request(f.a, stackPath, first, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(f.a, other, first)).status, 409);
+  assert.equal((await f.request(f.a, stackPath, { ...first, action: "retry" })).status, 409);
+  assert.equal((await f.request(f.b, stackPath, first)).status, 409);
+  assert.equal((await f.request(await f.login("student-a"), stackPath, first)).status, 409);
+  assert.deepEqual(f.store.list("student-a"), []);
+  const independent = await f.prepare(stackPath, "answer", { response: "0" });
+  const race = await Promise.all([first, independent].map(form => f.request(f.a, stackPath, form)));
+  assert.deepEqual(race.map(r => r.status).sort(), [303, 409]);
+  const path = race.find(r => r.status === 303).headers.get("location");
+  assert.equal((await f.request(f.a, path.replace(stackPath, other))).status, 404);
+  const schedule = await f.prepare(stackPath, "schedule", { due: "2028-03-02" });
+  assert.equal((await f.request(f.b, stackPath, schedule)).status, 409);
+  await f.send(stackPath, await f.prepare(stackPath, "answer", { response: "63" }, f.b), f.b);
+  assert.equal((await f.request(f.b, path)).status, 404);
+  assert.match(await f.read(stackPath, f.b), /Attempt 1 · Correct/);
+  f.expire();
+  assert.equal((await f.request(f.a, path)).status, 303);
+  assert.equal((await f.request(f.a, stackPath, schedule)).status, 401);
+  assert.equal(f.store.history("student-a", "stack-1").length, 1);
+  for (const [mode, flag] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, mode, flag);
+    for (const url of [bank, path, stackPath]) assert.equal((await off.request(null, url)).status, 404);
+    assert.equal((await off.request(null, stackPath, first)).status, 404);
+  }
+});
+
+test("P27 bounded history reaches earlier attempts and retains overdue dates across sessions", async t => {
+  const f = await placementFixture(t);
+  const saved = [];
+  for (let i = 0; i < 13; i++) {
+    const body = await f.prepare(stackPath, i ? "retry" : "answer", { response: String(i) });
+    saved.push(await f.send(stackPath, body));
+  }
+  f.advance(2 * 24 * 60);
+  const again = await f.login("student-a");
+  const latest = await f.read(stackPath, again);
+  assert.equal(latest.match(/<li>/g).length, 11);
+  assert.ok(!latest.includes(saved[0]) && latest.includes(saved[2]));
+  const earlier = await f.read(saved[2], again);
+  assert.equal(earlier.match(/<li>/g).length, 3);
+  assert.ok(earlier.includes(saved[0]));
+  const due = await f.read(bank + "?view=due", again);
+  assert.match(due, /Overdue · 2028-02-29 IST/);
+  assert.match(due, /0 of 10 completed/);
+  assert.match(due, /Distinct questions answered · 1 · Total attempts · 13/);
+  assert.equal((await f.request(await f.login("student-b"), saved[2])).status, 404);
 });

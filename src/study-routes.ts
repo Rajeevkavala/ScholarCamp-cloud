@@ -1,6 +1,7 @@
 import express, { type ErrorRequestHandler, type RequestHandler } from "express";
 import { escape, page } from "./account-pages.ts";
 import { utcDay } from "./discovery.ts";
+import { indiaDay } from "./placement.ts";
 import { digest } from "./job.ts";
 import type { ProfileStore } from "./profile-store.ts";
 import { roles, type Role } from "./study-catalog.ts";
@@ -39,7 +40,8 @@ export function studyRoutes(store: StudyStore, profiles: ProfileStore, now: () =
       today, profile: profile?.revision ?? 0 };
     if (!post) {
       const role = isRole(req.query.role) ? req.query.role : version?.plan.role ?? "java";
-      return res.send(studyPage({ ...common, role }, profile, version, store.recent(owner), !!req.query.role));
+      return res.send(studyPage({ ...common, role }, profile, version, store.recent(owner), !!req.query.role,
+        store.placement.list(owner), indiaDay(time)));
     }
 
     const body: Record<string, string> = req.body;
