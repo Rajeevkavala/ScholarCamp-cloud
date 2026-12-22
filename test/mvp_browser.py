@@ -105,13 +105,16 @@ class Demo:
         return self.page.url.removeprefix(self.base)
 
 
-def onboard(demo, repeat):
+def onboard(demo, repeat, *, demo_name=None):
     page = demo.page
+    viewport = page.viewport_size
     demo.link("Open or resume your profile").click()
     expect(page.locator("#college")).to_be_visible()
     if not repeat:
         for key, value in PROFILE.items():
             page.locator("#" + key).fill(value)
+        if demo_name:
+            page.locator("#demoName").select_option(label=demo_name)
         page.locator("#gradeType").select_option("CGPA")
         page.locator("#mode").select_option("Hybrid")
         page.get_by_label("No work experience yet").check()
@@ -120,6 +123,8 @@ def onboard(demo, repeat):
     page.reload()
     for key, value in PROFILE.items():
         expect(page.locator("#" + key)).to_have_value(value)
+    if demo_name:
+        expect(page.locator("#demoName")).to_have_value(demo_name)
     expect(page.locator('input[name="revision"]')).to_have_value("1")
     expect(page.locator("#gradeType")).to_have_value("CGPA")
     expect(page.locator("#mode")).to_have_value("Hybrid")
@@ -133,11 +138,11 @@ def onboard(demo, repeat):
     expect(field).to_have_value(COLLEGE)
     demo.link("← Back to account").click()
     demo.reflow()
-    page.set_viewport_size({"width": 1280, "height": 800})
+    page.set_viewport_size(viewport)
     demo.cards(COMPLETE if repeat else ["13 of 13", "No version", "0", "0", "0", "0"])
 
 
-def original(demo, fmt, reuse=False):
+def upload(demo, fmt, reuse=False):
     page = demo.page
     name = "Sample." + fmt
     data = sample_pdf("facts-pdf") if fmt == "pdf" else docx("facts-docx")
@@ -151,7 +156,12 @@ def original(demo, fmt, reuse=False):
     response = demo.local(download)
     assert response.status == 200 and response.body() == data
     assert response.headers["content-type"] == mime and "attachment" in response.headers["content-disposition"]
-    demo.link("Review " + name).click()
+    return download
+
+
+def review_upload(demo, fmt, reuse=False):
+    page = demo.page
+    demo.link("Review Sample." + fmt).click()
     if not reuse:
         demo.button("Extract text").click()
         expect(page.locator("#value1")).to_have_value("Library inventory")
@@ -170,7 +180,11 @@ def original(demo, fmt, reuse=False):
     expect(page.locator("main")).to_contain_text(fmt.upper() + " · Line 2")
     expect(page.locator("main")).to_contain_text("Projects: Library inventory")
     expect(page.locator("main")).not_to_contain_text("Summer intern")
-    return download, demo.path()
+    return demo.path()
+
+
+def original(demo, fmt, reuse=False):
+    return upload(demo, fmt, reuse), review_upload(demo, fmt, reuse)
 
 
 def source_version(demo, repeat):
@@ -193,14 +207,14 @@ def source_version(demo, repeat):
     return source
 
 
-def opportunity(demo, state, repeat):
+def import_and_save(demo, state, repeat, *, source_url="https://example.invalid/jobs/catalogue?utm_source=sample"):
     page = demo.page
     demo.link("Import a job").click()
     for attempt in range(2):
         for key, value in dict(title=TITLE, employer=EMPLOYER, location="Hyderabad",
                                description="Build a catalogue using Java and SQL. Docker preferred.",
                                requiredSkills="Java, SQL", preferredSkills="Docker", experience="0",
-                               sourceUrl="https://example.invalid/jobs/catalogue?utm_source=sample",
+                               sourceUrl=source_url,
                                gradYear="2027", deadline=state["deadline"]).items():
             page.locator("#" + key).fill(value)
         page.locator("#workMode").select_option("Hybrid")
@@ -233,6 +247,10 @@ def opportunity(demo, state, repeat):
         expect(page.locator("#bookmark")).to_contain_text("Saved")
     page.reload()
     expect(demo.button("Unsave job")).to_be_visible()
+
+
+def score_coverage(demo, state):
+    page = demo.page
     demo.link("Check ATS keyword coverage").click()
     page.locator('select[name="version"]').select_option(state["v1"].split("/")[-1])
     demo.button("Confirm and check").click()
@@ -241,6 +259,10 @@ def opportunity(demo, state, repeat):
     expect(page.locator("article .flag").last).to_contain_text("Missing · Docker")
     report = demo.path()
     assert report == state.setdefault("coverage", report)
+
+
+def assess_fit(demo, state):
+    page = demo.page
     demo.link("Check candidate fit").click()
     expect(page.locator(".sources")).to_contain_text("Confirmed profile P1 · Reviewed terms R1")
     expect(page.locator(".rule b")).to_have_text(["Met · Graduation year", "Met · Minimum experience"])
@@ -251,7 +273,13 @@ def opportunity(demo, state, repeat):
     assert fit == state.setdefault("fit", fit)
     demo.button("Record fit assessment").click()
     expect(page.locator(".list li")).to_have_count(1)
-    assert page.goto(demo.base + report).status == 200
+    assert page.goto(demo.base + state["coverage"]).status == 200
+
+
+def opportunity(demo, state, repeat):
+    import_and_save(demo, state, repeat)
+    score_coverage(demo, state)
+    assess_fit(demo, state)
 
 
 def variant(demo, state, repeat):
