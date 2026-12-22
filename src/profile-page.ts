@@ -89,6 +89,7 @@ export function profilePage(snapshot: Snapshot, errors: Errors = {}) {
           </div>
         </fieldset>
         <fieldset><legend>Optional background</legend><div class="grid">
+          ${control("demoName", "Choose a fictional name to reuse in the local practice form. Leave blank if unknown.")}
           ${control("experience", "One role per line. Leave blank if unknown.")}
           ${control("experienceYears", "Optional for candidate fit. Use whole years from 0 to 99. Leave blank if unknown.")}
           <label class="wide"><input type="checkbox" name="noExperience" value="yes"${raw.experience === "" ? " checked" : ""}> No work experience yet</label>

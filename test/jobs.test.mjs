@@ -11,11 +11,13 @@ import { test } from "node:test";
 import { localJobs } from "../src/job-store.ts";
 import { localVersions } from "../src/version-store.ts";
 import { localResumes } from "../src/resume-store.ts";
+import { localProfiles } from "../src/profile-store.ts";
 import { fromConfirmed } from "../src/draft.ts";
 import { facts } from "../src/profile.ts";
 import { createApp } from "../src/server.ts";
 import { csvCell, exportCsv, trackerEntries, clear } from "../src/tracker.ts";
 import { followUp, interviewUTC } from "../src/attempt-notes.ts";
+import { permitted } from "../src/preview.ts";
 
 const sample = {
   title: "Java trainee", employer: "Example Studio", description: "Build a library search tool.",
@@ -24,10 +26,10 @@ const sample = {
   deadline: "2027-02-28",
 };
 
-async function fixture(t, mode = "development") {
+async function fixture(t, mode = "development", demo = "1") {
   const directory = mkdtempSync(join(tmpdir(), "scholarcamp-import-"));
   let now = Date.parse("2026-08-15T09:00:00Z");
-  const app = createApp({ NODE_ENV: mode, SCHOLARCAMP_DEMO_ACCOUNTS: "1",
+  const app = createApp({ NODE_ENV: mode, SCHOLARCAMP_DEMO_ACCOUNTS: demo,
     SCHOLARCAMP_DEMO_DATA_DIR: directory }, () => now);
   const server = createServer(app).listen(0, "127.0.0.1");
   t.after(async () => {
@@ -752,6 +754,190 @@ test("P20 CSV guards leading whitespace, control and format characters and refus
   assert.ok(exportCsv([entry], "2026-08-15"));
 });
 
+
+const practicePath = job => "/jobs/" + job + "/preview";
+const synthetic = {
+  demoName: "Sample Student", year: "2027", roles: "Other role", cities: "Example City, Other City",
+  salary: "789123", currency: "INR", period: "Annual", projects: "Private profile wording",
+};
+async function practice(f, cookie, job = "demo-01", suffix = "") {
+  const path = practicePath(job) + suffix;
+  const html = await readPage(f.request, cookie, path);
+  const basis = html.match(/name="basis" value="([a-f0-9]{64})"/)[1];
+  const save = values => f.request(cookie, path, { basis, version: "", group: "", ...values });
+  return { html, path, basis, save };
+}
+
+test("P21 exact typed sources, no implicit name, preference or sensitive mappings and no file copy", async t => {
+  const f = await fixture(t), a = await f.login();
+  const profile = (revision, intent, fields) => f.request(a, "/profile", { revision, intent, ...fields });
+  assert.equal((await profile(0, "confirm", { demoName: "Unknown label" })).status, 422);
+  assert.equal((await profile(0, "draft", synthetic)).status, 303);
+  const empty = await practice(f, a);
+  assert.match(empty.html, /id="name" readonly value=""/);
+  assert.match(empty.html, /id="year" readonly value=""/);
+  assert.doesNotMatch(empty.html, /Sample Student|Other role|Example City|789123|Private profile wording/);
+  assert.equal((await profile(1, "confirm", synthetic)).status, 303);
+  assert.equal((await empty.save({})).status, 409);
+  assert.equal((await profile(2, "draft", { demoName: "Example Student", year: "2028" })).status, 303);
+  const version = sampleVersion(f.directory, "student-a", { projects: "Private résumé wording" });
+  const { id } = await f.submit(a, { ...sample, title: 'Developer "A" & ${title}', sourceUrl: "https://example.invalid/openings/345" });
+  const { html, save } = await practice(f, a, id);
+  assert.match(html, /id="name" readonly value="Sample Student"/);
+  assert.match(html, /id="role" readonly value="Developer &quot;A&quot; &amp; \$\{title\}"/);
+  assert.match(html, /id="year" readonly value="2027"/);
+  assert.match(html, /id="city" readonly value=""/);
+  assert.match(html, /Confirmed profile revision 2 · Exact match/);
+  assert.doesNotMatch(html, /Other role|Example Student|Example City|789123|Private |example\.invalid|type="file"|<script/);
+  assert.equal((await save({ version, group: "Green" })).status, 303);
+  const saved = f.store.previews.read("student-a", id);
+  assert.deepEqual(saved.data.document, { id: version, revision: 1 });
+  assert.equal(saved.data.role, 'Developer "A" & ${title}');
+  assert.doesNotMatch(JSON.stringify(saved), /Private |Example City|789123|example\.invalid/);
+  assert.equal((await f.request(await f.login("student-b"), practicePath(id))).status, 404);
+  assert.equal(f.store.applications.list("student-a").length, 0);
+});
+
+test("P21 missing group, name and document block eligibility, explicit edits pin V1 after V2 and profile changes invalidate", async t => {
+  const f = await fixture(t), a = await f.login();
+  const first = await practice(f, a);
+  const res = await first.save({});
+  assert.equal(res.status, 303);
+  const id = receiptId(res);
+  const view = () => readPage(f.request, a, first.path + "/" + id);
+  const edit = () => practice(f, a, "demo-01", "/" + id + "/edit");
+  assert.match(await view(), /Confirmed synthetic name, Résumé version, Practice group/);
+  assert.doesNotMatch(await view(), /Eligible for later review/);
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm", ...synthetic })).status, 303);
+  const version = sampleVersion(f.directory);
+  assert.equal((await (await edit()).save({ version })).status, 303);
+  assert.match(await view(), /Missing required fields<\/strong> · Practice group/);
+  assert.doesNotMatch(await view(), /Eligible for later review/);
+  const form = await edit();
+  assert.equal((await form.save({ version, group: "Blue" })).status, 303);
+  const before = f.store.previews.read("student-a", "demo-01");
+  sampleVersion(f.directory);
+  const html = await view();
+  assert.match(html, /Eligible for later review · Nothing was sent/);
+  assert.ok(html.includes('/versions/' + version + '">Résumé V1'));
+  assert.doesNotMatch(html, /Résumé V2|<script|\/submit|\/upload|\/confirm/);
+  assert.deepEqual(localJobs(f.directory).previews.read("student-a", "demo-01"), before);
+  const stale = await edit();
+  assert.equal((await f.request(a, "/profile", { revision: 1, intent: "confirm", year: "2029" })).status, 303);
+  assert.equal((await stale.save({ version, group: "Green" })).status, 409);
+  assert.match(await view(), /profile changed/);
+  assert.doesNotMatch(await view(), /Eligible for later review/);
+  assert.match((await edit()).html, /value="2029"/);
+  assert.deepEqual(f.store.previews.read("student-a", "demo-01"), before);
+});
+
+test("P21 foreign and expired sessions cannot read, edit, cancel, reuse forms or select another owner's version", async t => {
+  const f = await fixture(t), a = await f.login(), b = await f.login("student-b");
+  const version = sampleVersion(f.directory);
+  const other = sampleVersion(f.directory, "student-b");
+  const first = await practice(f, a);
+  assert.doesNotMatch(first.html, new RegExp(other));
+  assert.equal((await first.save({ version: other })).status, 404);
+  assert.equal((await (await practice(f, b)).save({ version })).status, 404);
+  const created = await first.save({ version, group: "Blue" });
+  const id = receiptId(created), path = first.path + "/" + id;
+  const { basis } = await practice(f, a, "demo-01", "/" + id + "/edit");
+  const body = { basis, version, group: "Green" };
+  const before = f.store.previews.read("student-a", "demo-01");
+  assert.equal((await f.request(b, first.path, { basis: first.basis, version: other, group: "Blue" })).status, 409);
+  assert.equal((await (await practice(f, b)).save({ version: other })).status, 303);
+  for (const url of [path, path + "/edit", "/resumes/editor/versions/" + version]) {
+    const response = await f.request(b, url);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal((await f.request(null, url)).status, 303);
+  }
+  assert.equal((await f.request(a, path.replace("demo-01", "demo-02"))).status, 404);
+  for (const [url, data] of [[path + "/edit", body], [path + "/cancel", { basis }]]) {
+    assert.equal((await f.request(b, url, data)).status, 404);
+    for (const origin of [null, "https://example.invalid"]) {
+      assert.equal((await f.request(a, url, data, origin)).status, 403);
+    }
+  }
+  f.advance(31);
+  assert.equal((await f.request(a, path + "/edit", body)).status, 401);
+  assert.equal((await f.request(a, path + "/cancel", { basis })).status, 401);
+  assert.equal((await f.request(a, path)).status, 303);
+  assert.equal((await f.request(a, "/resumes/editor/versions/" + version)).status, 303);
+  assert.deepEqual(f.store.previews.read("student-a", "demo-01"), before);
+  assert.equal(f.store.previews.read("student-b", "demo-01").data.document.id, other);
+});
+
+test("P21 no arbitrary targets, actions, extra inputs or non-demo routes", async t => {
+  const f = await fixture(t), a = await f.login();
+  const { path, basis, save } = await practice(f, a);
+  const response = await f.request(a, path);
+  assert.match(response.headers.get("content-security-policy"), /default-src 'none'.*form-action 'self'.*connect-src 'none'/);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal((await f.request(a, path + "?target=elsewhere")).status, 400);
+  for (const key of ["owner", "name", "role", "url", "action", "destination", "file"]) {
+    assert.equal((await f.request(a, path, { basis, group: "Blue", [key]: "elsewhere" })).status, 400);
+  }
+  for (const extra of ["/submit", "/upload", "/confirm", "/receipt"]) {
+    assert.equal((await f.request(a, path + extra, { basis })).status, 404);
+  }
+  assert.equal((await save({ group: "unlisted" })).status, 422);
+  assert.equal((await save({ group: "x".repeat(1500) })).status, 413);
+  assert.equal(f.store.previews.read("student-a", "demo-01"), undefined);
+  for (const [mode, demo] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, mode, demo);
+    for (const location of [path, path + "/" + randomUUID() + "/edit"]) {
+      assert.equal((await off.request(null, location)).status, 404);
+      assert.equal((await off.request(null, location, { basis })).status, 404);
+    }
+    assert.deepEqual(readdirSync(off.directory), []);
+  }
+});
+
+test("P21 concurrent edits, targeted cancellation and stale forms leave original, sibling, tracker and profile intact", async t => {
+  const f = await fixture(t), a = await f.login();
+  const attempt = await track(f, a);
+  const history = attempt.read();
+  const version = sampleVersion(f.directory);
+  const original = localVersions(f.directory).read("student-a", version);
+  const uploads = localResumes(f.directory);
+  const bytes = execFileSync("python3", ["-IB", "test/resume_fixtures.py", "facts-pdf"]);
+  const upload = uploads.save("student-a", "Synthetic.pdf", "pdf", bytes);
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm", ...synthetic })).status, 303);
+  const profiles = localProfiles(f.directory);
+  const profile = profiles.latest("student-a");
+  const sibling = await practice(f, a, "demo-02");
+  const siblingId = receiptId(await sibling.save({ version }));
+  const first = await practice(f, a);
+  const id = receiptId(await first.save({ version }));
+  const edit = await practice(f, a, "demo-01", "/" + id + "/edit");
+  const updates = await Promise.all(["Blue", "Green"].map(group => edit.save({ group, version })));
+  assert.deepEqual(updates.map(r => r.status).sort(), [303, 409]);
+  const cancel = basis => f.request(a, first.path + "/" + id + "/cancel", { basis });
+  assert.equal((await cancel(edit.basis)).status, 409);
+  const current = await practice(f, a, "demo-01", "/" + id + "/edit");
+  assert.equal((await cancel(current.basis)).status, 303);
+  assert.equal((await cancel(current.basis)).status, 404);
+  assert.equal((await current.save({ version })).status, 404);
+  assert.equal(f.store.previews.read("student-a", "demo-01"), undefined);
+  assert.equal(f.store.previews.read("student-a", "demo-02").id, siblingId);
+  assert.deepEqual(attempt.read(), history);
+  assert.equal(attempt.read().current.appliedOn, null);
+  assert.deepEqual(profiles.latest("student-a"), profile);
+  assert.deepEqual(localVersions(f.directory).read("student-a", version), original);
+  assert.deepEqual(Buffer.from(uploads.download("student-a", upload).bytes), bytes);
+});
+
+test("P21 only exact job and listing references are compatible for tailored documents", () => {
+  const rows = [
+    { id: "1", revision: 1 }, { id: "2", revision: 2, tailoredJob: "first", tailoredListing: "abc" },
+    { id: "3", revision: 3, tailoredJob: "first", tailoredListing: "other" },
+    { id: "4", revision: 4, tailoredJob: "other", tailoredListing: "abc" },
+  ];
+  assert.deepEqual(permitted(rows, "first", "abc"), [{ id: "1", revision: 1 }, { id: "2", revision: 2 }]);
+});
+
 const feedPath = "/jobs/feed";
 const orchard = { company: "Example Orchard Studio" };
 const feedRun = async (f, cookie, scenario = "original") => {
@@ -995,6 +1181,10 @@ test("P13 a tailored version belongs only to the selected job, including during 
   const attach = row => f.request(a, row.path + "/notes", formNotes(row.id, { document: "version:" + version }));
   assert.equal((await attach(other)).status, 404);
   assert.equal((await attach(first)).status, 303);
+  const prepare = await practice(f, a, "demo-02");
+  assert.ok(!prepare.html.includes(version));
+  assert.equal((await prepare.save({ version })).status, 404);
+  assert.equal((await (await practice(f, a)).save({ version })).status, 303);
   assert.equal((await first.post(change("record-applied", 1, { version }))).status, 303);
   assert.deepEqual(first.read().current.resume, { id: version, revision: 2 });
   assert.equal((await other.post(change("Preparing", 1, { version }))).status, 404);

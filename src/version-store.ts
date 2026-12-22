@@ -8,6 +8,7 @@ export type VersionInfo = {
   id: string; revision: number; base: string | null; restored: string | null; created: string;
   tailoredFrom?: number | null;
   tailoredJob?: string | null;
+  tailoredListing?: string | null;
 };
 export type Version = VersionInfo & { draft: Draft; tailoring?: Tailoring };
 export interface VersionStore {
@@ -40,7 +41,8 @@ export function localVersions(directory = ".scholarcamp-demo"): VersionStore {
     list(owner) {
       return run(db => db.prepare(`SELECT id, revision, base, restored, created,
           json_extract(t.metadata, '$.sourceRevision') AS tailoredFrom,
-          json_extract(t.metadata, '$.job') AS tailoredJob
+          json_extract(t.metadata, '$.job') AS tailoredJob,
+          json_extract(t.metadata, '$.listing') AS tailoredListing
         FROM versions v LEFT JOIN tailoring t ON t.version = v.id AND t.owner = v.owner
         WHERE v.owner = ? ORDER BY revision DESC`).all(owner) as VersionInfo[]);
     },

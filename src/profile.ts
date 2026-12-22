@@ -1,4 +1,5 @@
 export const labels = {
+  demoName: "Synthetic name for local previews",
   degree: "Degree", branch: "Branch or major", college: "College", year: "Graduation year",
   gradeType: "Grade type", grade: "Grade", scale: "Grade scale",
   beginner: "Beginner skills", intermediate: "Intermediate skills", advanced: "Advanced skills",
@@ -14,6 +15,7 @@ export type Errors = Partial<Record<Field, string>>;
 export const fields = Object.keys(labels) as Field[];
 
 export const choices: Partial<Record<Field, string[]>> = {
+  demoName: ["Sample Student", "Example Student"],
   gradeType: ["CGPA", "GPA", "Percentage"],
   mode: ["On-site", "Hybrid", "Remote", "Flexible"],
   currency: ["INR", "USD", "EUR", "GBP"],
@@ -48,6 +50,7 @@ export function facts(raw: RawProfile) {
   const skills = levels.flatMap(level =>
     (list(raw[level], ",") ?? []).map(name => ({ name, proficiency: level })));
   return {
+    demoName: raw.demoName,
     education: {
       degree: raw.degree, branch: raw.branch, college: raw.college, graduationYear: raw.year,
       grade: raw.grade, scale: raw.scale, gradeType: raw.gradeType,

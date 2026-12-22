@@ -170,6 +170,7 @@ export function opportunityPage(item: Opportunity, filters: Filters, today: stri
     · <a href="/jobs/${item.id}/fit">Check candidate fit</a>
     · <a href="/jobs/applications/job/${item.id}">Track application</a>
     · <a href="/jobs/${item.id}/letters">Cover letters</a>
+    · <a href="/jobs/${item.id}/preview">Prepare local preview</a>
     ${card(item, filters, today, true)}
     <p class="hint">Addresses are plain text. Source information is unverified. Dates use UTC.</p>
     ${loading}`, css);
