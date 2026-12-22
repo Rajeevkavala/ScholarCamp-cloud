@@ -1,18 +1,19 @@
 import { amount, choices, year, years, type Listing } from "./job.ts";
+import { commitments } from "./lever.ts";
 import type { FeedInfo } from "./feed-store.ts";
 
 export const root = "/jobs/discover";
 export const pageSize = 5;
 export const names = {
   keyword: "Keyword", company: "Company", technology: "Technology", location: "Location",
-  workMode: "Work mode", fresher: "Open to freshers", internship: "Internship",
+  workMode: "Work mode", commitment: "Commitment", fresher: "Open to freshers", internship: "Internship",
   experience: "Your experience in years", gradYear: "Graduation year",
   salary: "Minimum salary", currency: "Currency", period: "Pay period", age: "Posted within",
 };
 export type Input = keyof typeof names;
 export type Filters = Partial<Record<Input | "page" | "view", string>>;
 export const options: Partial<Record<Input, string[]>> = {
-  workMode: choices.workMode, fresher: choices.fresher, internship: choices.internship,
+  workMode: choices.workMode, commitment: commitments, fresher: choices.fresher, internship: choices.internship,
   currency: choices.currency, period: choices.period, age: ["1", "7", "30", "90"],
 };
 export const views = { active: "Active jobs", saved: "Saved jobs", all: "All jobs" };
@@ -68,14 +69,44 @@ function technology(text: string, term: string) {
   return new RegExp(`(?:^|[^\\p{L}\\p{N}_+#])${literal}(?![\\p{L}\\p{N}_+#])`, "iu").test(text);
 }
 
-export function matches(job: Listing, f: Filters, today: string) {
+const includes = (value: string, term: string) => value.toLowerCase().includes(term.toLowerCase());
+
+function keywordField(job: Listing, keyword: string) {
+  const fields = ["title", "employer", "description", "requiredSkills", "preferredSkills"] as const;
+  return fields.find(key => includes(job[key], keyword));
+}
+
+// Same active-job semantics as the discovery form. Page position and pay
+// selectors without an amount are display state, not search requirements.
+export function criteria(filters: Filters) {
+  const result: Filters = {};
+  for (const key of Object.keys(names) as Input[]) {
+    if ((key === "currency" || key === "period") && !filters.salary) continue;
+    if (filters[key]) result[key] = filters[key];
+  }
+  return result;
+}
+
+export function description(filters: Filters, job?: Listing) {
+  return Object.entries(filters).map(([key, value]) => {
+    if (key === "keyword" && job) {
+      const field = keywordField(job, value);
+      return "Keyword in " + (field === "requiredSkills" || field === "preferredSkills" ? "skills" : field) + " · " + value;
+    }
+    if (key === "experience" && job) return "Minimum experience · " + job.experience + " ≤ " + value + " years";
+    if (key === "salary" && job) return "Salary · " + job.salary + " ≥ " + value;
+    if (key === "age") return "Posted within " + value + (value === "1" ? " day" : " days");
+    return names[key as Input] + " · " + value;
+  }).join(" / ");
+}
+
+export function matches(job: Listing, f: Filters, today: string, commitment = "") {
+  if (f.commitment && commitment !== f.commitment) return false;
   if ((!f.view || f.view === "active") && expired(job, today)) return false;
-  const includes = (value: string, term: string) => value.toLowerCase().includes(term.toLowerCase());
   if (f.company && !includes(job.employer, f.company)) return false;
   if (f.location && !includes(job.location, f.location)) return false;
   const skills = job.requiredSkills + "\n" + job.preferredSkills;
-  const keyword = f.keyword;
-  if (keyword && ![job.title, job.employer, job.description, skills].some(text => includes(text, keyword))) return false;
+  if (f.keyword && !keywordField(job, f.keyword)) return false;
   if (f.technology && !technology(skills, f.technology)) return false;
   for (const key of ["workMode", "fresher", "internship", "gradYear"] as const) {
     if (f[key] && job[key] !== f[key]) return false;

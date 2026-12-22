@@ -2065,3 +2065,180 @@ test("P29 date forms validate the session, body limits, origin and calendar with
     assert.equal((await off.request(null, progressPath, dates)).status, 404);
   }
 });
+
+const leverPath = "/jobs/lever";
+const searches = "/jobs/searches";
+const hyd = { ...orchard, location: "Hyderabad" };
+async function leverRun(f, cookie, scenario = "original") {
+  const res = await f.request(cookie, leverPath, { scenario });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), leverPath);
+  return readPage(f.request, cookie, leverPath);
+}
+async function saveSearch(f, cookie, fields) {
+  const res = await f.request(cookie, searches, fields);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const path = res.headers.get("location");
+  assert.match(path, /^\/jobs\/searches\/[a-f0-9-]{36}$/);
+  return path;
+}
+
+test("P30 shared fixture opening collapses once, weak matches stay separate, prior bookmarks and tracker remain pinned", async t => {
+  const f = await fixture(t), a = await f.login(), owner = "student-a";
+  const get = path => readPage(f.request, a, path);
+  await feedRun(f, a);
+  const [first] = feedRows(f.store);
+  const id = first.id;
+  assert.ok(f.store.setSaved(owner, id, true));
+  const attempt = await track(f, a, id), prior = attempt.read();
+  const at = f.store.bookmarks(owner)[0].savedAt;
+  await leverRun(f, a);
+  const results = feedRows(f.store);
+  assert.equal(results.length, 4);
+  const town = results.filter(item => item.listing.location === "Hyderabad");
+  assert.equal(town.length, 1);
+  const [shared] = town;
+  assert.equal(shared.id, id);
+  assert.ok(shared.feed.peer);
+  const path = discover + "/" + shared.feed.peer;
+  assert.match(await get(discover + "/" + id), /View Lever source/);
+  const html = await get(path);
+  assert.match(html, /View Greenhouse source/);
+  assert.match(html, /&lt;p&gt;Sample text only.&lt;\/p&gt;/);
+  assert.match(html, /hostedUrl.*example\.invalid/);
+  assert.match(html, /applyUrl.*\/apply/);
+  assert.match(html, /Open saved snapshot to unsave/);
+  assert.ok(f.store.setSaved(owner, shared.feed.peer, true));
+  assert.equal((await f.request(a, tracking(shared.feed.peer))).headers.get("location"), attempt.path);
+  assert.equal((await f.request(a, tracking(shared.feed.peer), initial())).status, 409);
+  const weak = results.filter(item => item.feed.uncertain);
+  assert.equal(weak.length, 2);
+  const pune = await get(await saveSearch(f, a, { ...orchard, keyword: "developer", location: "Pune" }));
+  assert.match(pune, /2 to review/);
+  assert.match(pune, /Synthetic Lever · Pune · 10000000-/);
+  assert.match(pune, /Synthetic Greenhouse · Pune · 73102/);
+  assert.equal(weak[0].feed.uncertain, weak[1].id);
+  assert.notEqual(weak[0].feed.post, weak[1].feed.post);
+  const intern = results.find(item => item.listing.title === "Orchard design intern");
+  assert.ok(intern && !intern.feed.uncertain && !intern.feed.peer);
+  assert.match(await get(tracking(intern.id)), /Synthetic Lever/);
+  await leverRun(f, a, "changed");
+  await feedRun(f, a, "changed");
+  await leverRun(f, a, "empty");
+  const reopened = localJobs(f.directory);
+  assert.deepEqual(reopened.bookmarks(owner).map(r => [r.id, r.savedAt, r.listing]), [[id, at, first.listing]]);
+  assert.deepEqual(reopened.applications.read(owner, attempt.id), prior);
+  assert.match(await get(path), /No longer in the latest list/);
+  assert.match(await get(path), /Historical snapshot/);
+  assert.equal(feedRows(reopened).length, 2);
+  assert.equal(feedRows(reopened)[0].feed.peer, null);
+});
+
+test("P30 saved search uses one qualifying snapshot, excludes unknowns, pins reasons and keeps manual imports separate", async t => {
+  const f = await fixture(t), a = await f.login(), owner = "student-a";
+  const get = path => readPage(f.request, a, path);
+  const chosen = await saveSearch(f, a, { ...hyd, keyword: "Java" });
+  assert.equal(await saveSearch(f, a, { keyword: "Java", location: "  Hyderabad ", ...orchard, currency: "INR" }), chosen);
+  assert.match(await get(chosen), /0 to review/);
+  await feedRun(f, a);
+  const first = await get(chosen);
+  assert.match(first, /1 to review/);
+  assert.match(first, /Keyword in description · Java/);
+  assert.match(first, /Location · Hyderabad/);
+  await leverRun(f, a);
+  assert.equal(await get(chosen), first);
+  const local = filters => feedRows(f.store, owner, { ...hyd, ...filters });
+  assert.equal(local({ workMode: "Hybrid", commitment: "Full-time" })[0].feed.source, "synthetic-lever/orchard-demo");
+  for (const missing of [{ workMode: "Remote" }, { technology: "Java" }, { gradYear: "2027" },
+    { experience: "0" }, { salary: "0", currency: "INR", period: "Annual" }, { age: "7" },
+    { internship: "No" }, { fresher: "Yes" }, { commitment: "Contract" },
+    { keyword: "synthetic orchard", workMode: "Hybrid" }]) {
+    assert.equal(local(missing).length, 0);
+  }
+  const strict = await saveSearch(f, a, { ...hyd, keyword: "synthetic orchard", workMode: "Hybrid" });
+  assert.match(await get(strict), /0 to review/);
+  const independent = await saveSearch(f, a, { ...hyd, commitment: "Full-time" });
+  assert.match(await get(independent), /1 to review/);
+  const match = first.match(/name="match" value="([^"]+)"/)[1];
+  assert.equal((await f.request(a, independent + "/dismiss", { match })).status, 404);
+  for (let i = 0; i < 2; i++) assert.equal((await f.request(a, chosen + "/dismiss", { match })).status, 303);
+  await leverRun(f, a, "changed");
+  await feedRun(f, a, "empty");
+  await feedRun(f, a);
+  assert.match(await get(chosen), /0 to review · 1 dismissed/);
+  assert.match(await get(independent), /1 to review · 0 dismissed/);
+  const [item] = local({});
+  const manual = { ...item.listing, sourceUrl: item.originalUrl, description: "Manual Java catalogue" };
+  const imported = await f.submit(a, manual);
+  assert.equal((await f.submit(a, manual)).id, imported.id);
+  assert.equal(local({}).length, 2);
+  assert.match(await get(chosen), /1 to review · 1 dismissed/);
+  assert.ok((await get(chosen)).includes(discover + "/" + imported.id));
+  assert.equal(f.store.read(owner, imported.id).evidence.length, 1);
+});
+
+test("P30 saved searches cover active local examples and later imports across result pages, with escaped reasons", async t => {
+  const f = await fixture(t), a = await f.login();
+  const get = path => readPage(f.request, a, path);
+  const path = await saveSearch(f, a, { technology: "Java", salary: "600000", currency: "INR", period: "Annual" });
+  assert.match(await get(path), /2 to review/);
+  const all = await saveSearch(f, a, { keyword: "e" });
+  assert.match(await get(all), /6 to review/);
+  assert.equal((await get(all)).match(/<article>/g).length, 5);
+  assert.equal((await get(all + "?page=2")).match(/<article>/g).length, 1);
+  await f.submit(a, { ...sample, deadline: "2025-01-01" });
+  assert.match(await get(path), /2 to review/);
+  await f.submit(a, sample);
+  assert.match(await get(path), /3 to review/);
+  assert.match(await get(path), /Salary · 600000.00 ≥ 600000/);
+  const inert = await saveSearch(f, a, { keyword: "<p>" });
+  await leverRun(f, a);
+  assert.match(await get(inert), /Keyword in description · &lt;p&gt;/);
+  assert.match(await get(searches), /Keyword · &lt;p&gt;/);
+  assert.match(await get(discover + "?keyword=%3Cp%3E"), /name="keyword" value="&lt;p&gt;"/);
+});
+
+test("P30 owner, foreign search and match IDs, same origin, expiry, bounds and demo-only checks", async t => {
+  const f = await fixture(t), a = await f.login(), b = await f.login("student-b");
+  const check = { scenario: "original" };
+  await leverRun(f, a);
+  const chosen = await saveSearch(f, a, hyd);
+  const detail = await readPage(f.request, a, chosen);
+  const match = detail.match(/name="match" value="([^"]+)"/)[1];
+  const path = discover + "/" + feedRows(f.store, "student-a", hyd)[0].id;
+  assert.match(await readPage(f.request, b, searches), /No searches saved/);
+  assert.match(await readPage(f.request, b, leverPath), /No sample loaded/);
+  await leverRun(f, b);
+  const other = await saveSearch(f, b, hyd);
+  assert.notEqual(other, chosen);
+  for (const url of [chosen, path]) assert.equal((await f.request(b, url)).status, 404);
+  for (const url of [chosen, other]) assert.equal((await f.request(b, url + "/dismiss", { match })).status, 404);
+  assert.equal((await f.request(b, path + "/saved", { action: "save" })).status, 404);
+  assert.equal(await readPage(f.request, a, chosen), detail);
+  for (const body of [{ ...check, site: "other" }, { ...check, url: "other" }, { scenario: "constructor" }]) {
+    assert.equal((await f.request(a, leverPath, body)).status, 400);
+  }
+  for (const body of [{}, { company: " " }, { salary: "0" }, { commitment: "Any" }, { view: "saved", ...hyd },
+    { owner: "student-b", ...hyd }, { company: "x".repeat(101) }, [["keyword", "A"], ["keyword", "B"]]]) {
+    assert.equal((await f.request(a, searches, body)).status, 422);
+  }
+  assert.equal((await f.request(a, searches, { keyword: "x".repeat(9000) })).status, 413);
+  for (let i = 0; i < 9; i++) await saveSearch(f, a, { keyword: "example-" + i });
+  assert.equal((await f.request(a, searches, { keyword: "extra" })).status, 409);
+  assert.equal(await saveSearch(f, a, hyd), chosen);
+  const routes = [[leverPath, check], [searches, hyd], [chosen + "/dismiss", { match }]];
+  for (const [url, body] of routes) {
+    assert.equal((await f.request(null, url, body)).status, 401);
+    assert.equal((await f.request(a, url, body, "https://example.invalid")).status, 403);
+  }
+  f.advance(31);
+  for (const [url, body] of routes) assert.equal((await f.request(a, url, body)).status, 401);
+  assert.equal((await f.request(a, chosen)).status, 303);
+  for (const disabled of [await fixture(t, "production"), await fixture(t, "development", "0")]) {
+    for (const [url, body] of routes) {
+      assert.equal((await disabled.request(null, url)).status, 404);
+      assert.equal((await disabled.request(null, url, body)).status, 404);
+    }
+  }
+});

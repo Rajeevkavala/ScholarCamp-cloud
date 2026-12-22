@@ -1,8 +1,9 @@
 import { escape, page } from "./account-pages.ts";
 import {
-  ageDays, expired, names, options, pageSize, queryString, root, views,
+  ageDays, criteria as activeCriteria, expired, names, options, pageSize, queryString, root, views,
   type Filters, type Input, type Opportunity, type Results,
 } from "./discovery.ts";
+import { leverSource, opening } from "./lever.ts";
 import { styles } from "./job-page.ts";
 
 const css = styles + `
@@ -59,14 +60,14 @@ function filterForm(f: Filters) {
     return `<label for="${key}">${names[key]}</label>${control}`;
   }
   const view = f.view ?? "active";
-  const expanded = f.internship || f.experience || f.salary || f.age;
+  const expanded = f.commitment || f.internship || f.experience || f.salary || f.age;
   return `<form class="panel" id="filters" tabindex="-1" role="search" method="get" action="${root}#results" autocomplete="off">
     <h2>Filters</h2>
     <input type="hidden" name="view" value="${view}">
     ${field("keyword")}${field("company")}${field("technology")}${field("location")}
     ${field("workMode")}${field("fresher")}${field("gradYear", 'inputmode="numeric" pattern="[1-9][0-9]{3}" title="Use a four-digit year"')}
     <details${expanded ? " open" : ""}><summary>More filters</summary>
-      ${field("internship")}${field("experience", 'type="number" min="0" max="99"')}
+      ${field("commitment")}${field("internship")}${field("experience", 'type="number" min="0" max="99"')}
       <span class="hint">Shows jobs with a stated minimum at or below your experience.</span>
       ${field("salary", 'type="number" min="0" step="0.01" max="999999999999.99"')}
       <div class="pair"><div>${field("currency")}</div><div>${field("period")}</div></div>
@@ -83,7 +84,9 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
   const query = escape(queryString(f));
   const path = root + "/" + encodeURIComponent(id);
   const title = escape(job.title);
-  const source = feed ? "Synthetic Greenhouse · Unverified" : importedAt ? "Manual · Unverified" : "Synthetic example";
+  const lever = feed?.source === leverSource;
+  const source = feed ? (lever ? "Synthetic Lever · Unverified" : "Synthetic Greenhouse · Unverified")
+    : importedAt ? "Manual · Unverified" : "Synthetic example";
   const other = feed?.bookmark && feed.bookmark !== id ? feed.bookmark : null;
   const age = job.postedOn ? ageDays(today, job.postedOn) : null;
   const freshness = age === null ? "Unknown" : age === 0 ? "Today" : age === 1 ? "1 day ago" : age + " days ago";
@@ -103,13 +106,18 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
     <p class="hint">Posted · ${freshness}${job.postedOn ? " (" + escape(job.postedOn) + ")" : ""}
       ${importedAt ? " · Imported " + escape(importedAt.slice(0, 10)) : ""}</p>
     ${feed ? `<p class="hint">Post ${escape(job.postingId)} · Snapshot ${feed.revision}
-      · <a href="/jobs/feed">Source status</a><br>Updated by source · ${escape(feed.updatedAt)}
+      · <a href="/jobs/${lever ? "lever" : "feed"}">Source status</a><br>Updated by source · ${escape(feed.updatedAt || "Unknown")}
       <br>Snapshot retrieved · ${escape(feed.retrieved)}</p>
+      ${feed.peer ? `<p>Shared demo opening · ${opening.reference} ·
+        <a href="${root}/${feed.peer}${query}">View ${lever ? "Greenhouse" : "Lever"} source</a></p>` : ""}
+      ${feed.uncertain ? `<p>Same title, company and location without a verified shared ID. Kept separate.
+        <a href="${root}/${feed.uncertain}${query}">Review similar post</a></p>` : ""}
       ${!feed.listed ? '<p class="expired">No longer in the latest list</p>' : ""}
       ${feed.latest !== id ? `<p>Historical snapshot · <a href="${root}/${feed.latest}">View latest snapshot</a></p>` : ""}
       ${detail && feed.previous ? `<a href="${root}/${feed.previous}">View previous snapshot</a>` : ""}` : ""}
     <p class="${closed ? "expired" : ""}">${closed ? "Expired" : "Deadline"} · ${escape(job.deadline || "Unknown")}</p>
     <dl class="facts">
+      ${lever ? fact("Commitment", feed.commitment) : ""}
       ${fact("Pay", pay)}${fact("Graduation rules", job.graduation)}
       ${fact("Eligible year", job.gradYear)}${fact("Minimum experience",
         job.experience ? job.experience + (job.experience === "1" ? " year" : " years") : "")}
@@ -118,7 +126,8 @@ function card(item: Opportunity, f: Filters, today: string, detail: boolean) {
     </dl>
     ${detail ? `<dl>${fact("Description", job.description)}${fact("Posting ID", job.postingId)}
       ${job.sourceUrl !== originalUrl ? fact("Normalized URL", job.sourceUrl) : ""}</dl>` : ""}
-    <p class="source">Original URL · <span dir="auto">${escape(originalUrl || "Unknown")}</span></p>
+    <p class="source">${lever ? "Hosted URL (hostedUrl)" : "Original URL"} · <span dir="auto">${escape(originalUrl || "Unknown")}</span>
+      ${lever ? `<br>Application URL (applyUrl) · <span dir="auto">${escape(feed.applyUrl || "Unknown")}</span>` : ""}</p>
     <form method="post" class="tools" action="${path}/saved${query}" aria-label="Save settings for ${title}">
       <input type="hidden" name="back" value="${detail ? "detail" : "results"}">
       ${other ? `<a href="${root}/${other}">Open saved snapshot to unsave</a>` :
@@ -135,13 +144,15 @@ export function resultsPage(results: Results, filters: Filters, today: string) {
   const view = filters.view ?? "active";
   const tabs = Object.entries(views).map(([key, label]) =>
     `<a href="${url({ ...criteria, view: key })}#results"${key === view ? ' aria-current="page"' : ""}>${label}</a>`);
+  const saveFields = Object.entries(activeCriteria(filters));
   const pages = Math.ceil(total / pageSize);
   const empty = number > 1 ? "This page has no more jobs." : view === "saved"
     ? "No saved jobs match. Save a job or clear your filters." : "No jobs match. Try removing a filter.";
   return page("Find opportunities", `
     <nav aria-label="Opportunities"><a href="/account">← Back to account</a><a href="/jobs">Import a job</a><a href="#results">Skip to results</a></nav>
     <p>Browse your private imports and synthetic examples. Source addresses are shown as text only.
-      <a href="/jobs/feed">Synthetic Greenhouse feed</a></p>
+      <a href="/jobs/feed">Synthetic Greenhouse feed</a> · <a href="/jobs/lever">Synthetic Lever feed</a>
+      · <a href="/jobs/searches">Saved searches</a></p>
     <nav class="tabs" aria-label="Job lists">${tabs.join("")}</nav>
     <div class="layout">${filterForm(filters)}
       <section id="results" tabindex="-1" aria-labelledby="matches">
@@ -152,6 +163,10 @@ export function resultsPage(results: Results, filters: Filters, today: string) {
         </div>
         <p class="hint">${view === "active" ? "Expired jobs are hidden. Unknown deadlines stay visible." :
           "Includes expired jobs."} Deadlines include the full UTC date.</p>
+        ${view === "active" && saveFields.length ? `<form method="post" action="/jobs/searches" class="tools">
+          ${saveFields.map(([key, value]) => `<input type="hidden" name="${key}" value="${escape(value)}">`).join("")}
+          <button>Save this search</button><span class="hint">Applied filters only · In-app matches</span>
+        </form>` : ""}
         ${items.length ? items.map(item => card(item, filters, today, false)).join("") :
           `<p role="status">${empty}</p><a href="${url({ view })}">Reset this list</a>`}
         <nav class="tools" aria-label="Result pages">

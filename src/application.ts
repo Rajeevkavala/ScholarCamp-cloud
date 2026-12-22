@@ -1,4 +1,5 @@
 import type { Opportunity } from "./discovery.ts";
+import { leverSource } from "./lever.ts";
 import { digest } from "./job.ts";
 
 export const statuses = ["Saved", "Preparing", "Applied", "Assessment", "Interview", "Offer", "Rejected", "Withdrawn"] as const;
@@ -17,7 +18,7 @@ export const usesResume = (status: Status) => status === "Preparing" || status =
 export function jobSnapshot(item: Opportunity) {
   const { title, employer, postingId, location, sourceUrl, deadline } = item.listing;
   return { id: item.id, title, employer, postingId, location, sourceUrl, deadline,
-    ...(item.feed && { feedPost: item.feed.post }),
+    ...(item.feed && { feedPost: item.feed.post, ...(item.feed.source === leverSource && { lever: true }) }),
     originalUrl: item.originalUrl, importedAt: item.importedAt, savedAt: item.savedAt,
     listing: digest(item.listing) };
 }

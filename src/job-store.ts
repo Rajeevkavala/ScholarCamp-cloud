@@ -6,6 +6,8 @@ import { localDiscovery, type DiscoveryStore } from "./discovery-store.ts";
 import { localCoverage, type CoverageStore } from "./coverage-store.ts";
 import { localApplications, type ApplicationStore } from "./application-store.ts";
 import { localLetters, type LetterStore } from "./letter-store.ts";
+import { leverSource } from "./lever.ts";
+import { localSearches, recordMatches, type SearchStore } from "./search-store.ts";
 import { localFeed, type FeedStore } from "./feed-store.ts";
 import { localPreviews, type PreviewStore } from "./preview-store.ts";
 import { localInterviews, type InterviewStore } from "./interview-store.ts";
@@ -24,6 +26,8 @@ export interface JobStore extends DiscoveryStore, CoverageStore {
   applications: ApplicationStore;
   letters: LetterStore;
   feed: FeedStore;
+  lever: FeedStore;
+  searches: SearchStore;
   previews: PreviewStore;
   network: NetworkStore;
   interviews: InterviewStore;
@@ -64,7 +68,9 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
   return {
     applications: localApplications(run, now),
     letters: localLetters(run, now),
-    feed: localFeed(run, now),
+    feed: localFeed(run, now, recordMatches),
+    lever: localFeed(run, now, recordMatches, leverSource),
+    searches: localSearches(run, now),
     previews: localPreviews(run, directory, now),
     network: localNetwork(run, directory, now),
     interviews: localInterviews(run, directory, now),
@@ -87,6 +93,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
           db.prepare(`INSERT INTO evidence (owner, job_id, fingerprint, submitted_at, raw)
             VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner, job_id, fingerprint) DO NOTHING`)
             .run(owner, id, digest(submitted(raw)), timestamp, JSON.stringify(raw));
+          if (!prior) recordMatches(db, owner, timestamp);
           db.exec("COMMIT");
           return { id, duplicate: !!prior };
         } catch (error) {

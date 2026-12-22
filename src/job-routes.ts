@@ -17,6 +17,7 @@ import { tailoringHandler } from "./tailoring-route.ts";
 import type { DraftAdapter } from "./drafting.ts";
 import { applicationRoutes } from "./application-routes.ts";
 import { letterRoutes, letterScript } from "./letter-routes.ts";
+import { searchRoutes } from "./search-routes.ts";
 import { feedRoutes } from "./feed-routes.ts";
 import { previewRoutes } from "./preview-routes.ts";
 
@@ -34,6 +35,8 @@ export function jobRoutes(store: JobStore, versions: VersionStore, profiles: Pro
   });
   router.use("/discover", discoveryRoutes(store, now));
   router.use("/feed", feedRoutes(store.feed, now));
+  router.use("/lever", feedRoutes(store.lever, now, true));
+  router.use("/searches", searchRoutes(store.searches));
   router.use("/applications", applicationRoutes(store, versions, resumes, now));
   router.get("/letter-editor.js", (_req, res) => res.set("X-Content-Type-Options", "nosniff").type("js").send(letterScript));
   router.use("/:job/letters", letterRoutes(store, versions, profiles, resumes));

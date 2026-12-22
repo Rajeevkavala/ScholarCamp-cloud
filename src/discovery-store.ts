@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { demoJobs } from "./demo-jobs.ts";
-import { prepareFeed } from "./feed-store.ts";
+import { posts, prepareFeed } from "./feed-store.ts";
 import { matches, pageSize, type Filters, type Opportunity, type Results } from "./discovery.ts";
 
 export interface DiscoveryStore {
@@ -10,7 +10,7 @@ export interface DiscoveryStore {
   setSaved(owner: string, id: string, saved: boolean): boolean;
 }
 
-function prepare(db: DatabaseSync, now: () => number) {
+export function prepare(db: DatabaseSync, now: () => number) {
   prepareFeed(db);
   db.exec(`CREATE TABLE IF NOT EXISTS demo_jobs (
       id TEXT PRIMARY KEY, listing TEXT NOT NULL
@@ -34,17 +34,26 @@ function prepare(db: DatabaseSync, now: () => number) {
 
 // The feed has a stable post identity and immutable opportunity IDs. Saved
 // history opens the exact bookmarked snapshot, even after a refresh or removal.
-const visible = `WITH visible AS (
-    SELECT id, listing, imported_at AS importedAt, NULL AS original, NULL AS feed, 1 AS active
+const visible = `WITH ${posts}, visible AS (
+    SELECT id, listing, imported_at AS importedAt, NULL AS original, NULL AS feed, 1 AS active, id AS canonical
       FROM jobs WHERE owner = $owner
-    UNION ALL SELECT id, listing, NULL, NULL, NULL, 1 FROM demo_jobs
+    UNION ALL SELECT id, listing, NULL, NULL, NULL, 1, id FROM demo_jobs
     UNION ALL SELECT v.id, v.listing, NULL, v.original,
-      json_object('post',p.post,'revision',v.revision,'updatedAt',v.updated,'retrieved',v.retrieved,
+      json_object('post',p.canonical,'source',p.source,
+        'commitment',coalesce(l.commitment,''),'applyUrl',coalesce(l.apply_url,''),
+        'peer',(SELECT latest FROM posts WHERE canonical = p.canonical AND post <> p.post AND listed),
+        'uncertain',(SELECT q.latest FROM posts q JOIN feed_snapshots u ON u.id = q.latest AND u.owner = q.owner
+          WHERE q.canonical <> p.canonical AND q.source <> p.source AND q.listed
+            AND json_extract(u.listing,'$.title','$.employer','$.location') =
+                json_extract(v.listing,'$.title','$.employer','$.location') ORDER BY q.latest LIMIT 1),
+        'revision',v.revision,'updatedAt',v.updated,'retrieved',v.retrieved,
         'latest',p.latest,'listed',p.listed,'previous',v.previous,
         'bookmark',(SELECT b.id FROM feed_snapshots b JOIN saved_jobs saved
-          ON saved.owner = b.owner AND saved.job_id = b.id WHERE b.owner = v.owner AND b.post = v.post)
-      ), p.listed AND v.id = p.latest
-      FROM feed_snapshots v JOIN feed_posts p ON p.owner = v.owner AND p.post = v.post
+          ON saved.owner = b.owner AND saved.job_id = b.id JOIN posts bp ON bp.post = b.post AND bp.owner = b.owner
+          WHERE b.owner = v.owner AND bp.canonical = p.canonical)
+      ), p.listed AND v.id = p.latest, p.canonical
+      FROM feed_snapshots v JOIN posts p ON p.owner = v.owner AND p.post = v.post
+      LEFT JOIN lever_snapshots l ON l.owner = v.owner AND l.id = v.id
       WHERE v.owner = $owner
   )`;
 const select = `${visible}
@@ -79,9 +88,13 @@ export function localDiscovery(run: <T>(fn: (db: DatabaseSync) => T) => T, now: 
         prepare(db, now);
         const saved = filters.view === "saved";
         const page = Number(filters.page ?? 1);
-        db.function("matches", listing => Number(matches(JSON.parse(String(listing)), filters, today)));
-        const where = `WHERE ${saved ? "s.saved_at IS NOT NULL" : "v.active = 1"} AND matches(v.listing)`;
-        const rows = db.prepare(`SELECT *, COUNT(*) OVER () AS total FROM (${select} ${where})
+        db.function("matches", (listing, commitment) =>
+          Number(matches(JSON.parse(String(listing)), filters, today, String(commitment ?? ""))));
+        const where = `WHERE ${saved ? "s.saved_at IS NOT NULL" : "v.active = 1"} AND matches(v.listing, json_extract(v.feed,'$.commitment'))`;
+        // Filter one source at a time, then collapse verified equivalents before pagination.
+        const rows = db.prepare(`SELECT *, COUNT(*) OVER () AS total FROM (
+          SELECT *, row_number() OVER (PARTITION BY canonical ORDER BY json_extract(feed,'$.source'),id) AS rank
+          FROM (${select} ${where})) WHERE rank = 1
           ORDER BY ${saved ? "savedAt" : "importedAt"} DESC, id LIMIT $size OFFSET $offset`)
           .all({ $owner: owner, $size: pageSize, $offset: (page - 1) * pageSize });
         return { items: rows.map(decode), total: Number(rows[0]?.total ?? 0), page };
@@ -102,9 +115,10 @@ export function localDiscovery(run: <T>(fn: (db: DatabaseSync) => T) => T, now: 
         }
         if (saved) {
           // One bookmark per post. A refresh never moves the saved snapshot.
-          db.prepare(`INSERT INTO saved_jobs (owner, job_id, saved_at)
+          db.prepare(`WITH ${posts} INSERT INTO saved_jobs (owner, job_id, saved_at)
             SELECT $owner, $id, $at WHERE NOT EXISTS (
-              SELECT 1 FROM feed_snapshots v JOIN feed_snapshots b ON b.owner = v.owner AND b.post = v.post
+              SELECT 1 FROM feed_snapshots v JOIN posts p ON p.owner = v.owner AND p.post = v.post
+              JOIN posts q ON q.canonical = p.canonical JOIN feed_snapshots b ON b.owner = q.owner AND b.post = q.post
               JOIN saved_jobs s ON s.owner = b.owner AND s.job_id = b.id WHERE v.owner = $owner AND v.id = $id
             ) ON CONFLICT(owner, job_id) DO NOTHING`).run({ owner, id, at: new Date(now()).toISOString() });
         } else {

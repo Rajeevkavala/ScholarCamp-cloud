@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { parseLever, site } from "./lever.ts";
 import { limits, normalizeUrl, type Listing } from "./job.ts";
 
 // The only configured board is fictional. No default HTTP client.
@@ -7,7 +8,7 @@ export const source = "synthetic-greenhouse/" + board.slug;
 export const maxBytes = 128 * 1024;
 export const maxRows = 50;
 export type Transport = (request: Request) => Promise<Response>;
-export type Post = { listing: Listing; originalUrl: string; updatedAt: string };
+export type Post = { listing: Listing; originalUrl: string; updatedAt: string; lever?: { applyUrl: string; commitment: string } };
 export type Failure = "timeout" | "limited" | "malformed" | "partial" | "oversize" | "unavailable";
 export type Batch = { status: "ready" | "empty"; posts: Post[] } | { status: Failure };
 
@@ -81,12 +82,8 @@ function parse(value: unknown): Batch {
   return { status: unique.size ? "ready" : "empty", posts: [...unique.values()] };
 }
 
-async function receive(transport: Transport, signal: AbortSignal): Promise<Batch> {
-  const url = `https://boards-api.greenhouse.io/v1/boards/${board.slug}/jobs?content=true`;
-  const request = new Request(url, {
-    method: "GET", headers: { Accept: "application/json" }, signal,
-    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-  });
+async function receive(transport: Transport, request: Request, lever: boolean): Promise<Batch> {
+  const { url, signal } = request;
   const response = await transport(request);
   const reader = response.body?.getReader();
   const cancel = () => { void reader?.cancel().catch(() => {}); };
@@ -115,7 +112,8 @@ async function receive(transport: Transport, signal: AbortSignal): Promise<Batch
     }
     if (length !== null && !response.headers.has("content-encoding") && Number(length) !== size) return { status: "partial" };
     try {
-      return parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size))));
+      const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
+      return lever ? parseLever(data, maxRows) : parse(data);
     } catch {
       return { status: "malformed" };
     }
@@ -128,16 +126,34 @@ async function receive(transport: Transport, signal: AbortSignal): Promise<Batch
 type Options = { enabled?: boolean; board?: string; transport?: Transport };
 export async function listJobs(options: Options = {}): Promise<Batch | { status: "disabled" }> {
   if (options.enabled !== true || options.board !== board.slug || !options.transport) return { status: "disabled" };
+  return bounded(options.transport, false);
+}
+
+export async function listLever(options: { enabled?: boolean; site?: string; transport?: Transport } = {}):
+    Promise<Batch | { status: "disabled" }> {
+  if (options.enabled !== true || options.site !== site.slug || !options.transport) return { status: "disabled" };
+  return bounded(options.transport, true);
+}
+
+async function bounded(transport: Transport, lever: boolean): Promise<Batch> {
   const controller = new AbortController();
+  const url = lever ? `https://api.lever.co/v0/postings/${site.slug}?mode=json` :
+    `https://boards-api.greenhouse.io/v1/boards/${board.slug}/jobs?content=true`;
+  const request = new Request(url, {
+    method: "GET", headers: { Accept: "application/json" }, signal: controller.signal,
+    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+  });
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<Batch>(resolve => {
     timer = setTimeout(() => {
       resolve({ status: "timeout" });
-      controller.abort();
+      // Node can detach a collected Request from its parent signal while
+      // a pending transport still holds the child signal. Retain it here.
+      if (!request.signal.aborted) controller.abort();
     }, 1500);
   });
   try {
-    return await Promise.race([receive(options.transport, controller.signal), deadline]);
+    return await Promise.race([receive(transport, request, lever), deadline]);
   } catch {
     return { status: "unavailable" };
   } finally {
