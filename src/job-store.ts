@@ -61,7 +61,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
     applications: localApplications(run, now),
     letters: localLetters(run, now),
     feed: localFeed(run, now),
-    previews: localPreviews(run),
+    previews: localPreviews(run, directory, now),
     ...localDiscovery(run, now),
     ...localCoverage(run),
     import(owner, listing, raw) {

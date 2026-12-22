@@ -163,8 +163,9 @@ export function resultsPage(results: Results, filters: Filters, today: string) {
     </div>${loading}`, css);
 }
 
-export function opportunityPage(item: Opportunity, filters: Filters, today: string) {
+export function opportunityPage(item: Opportunity, filters: Filters, today: string, cancelled: boolean) {
   return page("Opportunity details", `
+    ${cancelled ? '<p role="status">Local practice cancelled · Nothing was sent.</p>' : ""}
     <a href="${url(filters)}#results">← Back to results</a>
     · <a href="/jobs/${item.id}/coverage">Check ATS keyword coverage</a>
     · <a href="/jobs/${item.id}/fit">Check candidate fit</a>

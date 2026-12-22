@@ -89,7 +89,8 @@ export function applicationRoutes(jobs: JobStore, versions: VersionStore, resume
         "X-Content-Type-Options": "nosniff",
       }).send(file);
     }
-    res.send(trackerPage(view, rows, selected.filter, selected.suffix, today));
+    const practice = selected.suffix ? [] : jobs.previews.events(owner);
+    res.send(trackerPage(view, rows, selected.filter, selected.suffix, today, practice));
   });
 
   router.get("/job/:job", (req, res) => {

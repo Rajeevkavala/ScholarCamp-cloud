@@ -19,10 +19,16 @@ READS = {"/", "/account", "/account/refresh.js", "/sign-in?returnTo=%2Faccount",
 WRITES = {"/sign-in", "/profile", "/resumes/editor", ROOT}
 
 
-def allowed(base, request):
+def allowed(base, request, review=False):
     if not request.url.startswith(base + "/"):
         return False
     path = request.url.removeprefix(base)
+    if review and re.fullmatch(ROOT + "/" + ID + "/review", path):
+        return request.method == "GET"
+    if review and re.fullmatch(ROOT + "/" + ID + "/confirm", path):
+        fields = parse_qs(request.post_data or "", keep_blank_values=True)
+        return (request.method == "POST" and set(fields) == {"review", "acknowledge"}
+                and fields["acknowledge"] == ["local"] and len(fields["review"]) == 1)
     if request.method == "GET":
         return path in READS or re.fullmatch(ROOT + "/" + ID + "(/edit)?", path) or \
             re.fullmatch("/resumes/editor/versions/" + ID, path)
@@ -36,7 +42,7 @@ def allowed(base, request):
 
 
 @contextmanager
-def visit(browser, base, width, student, writes, stall=None):
+def visit(browser, base, width, student, writes, stall=None, review=False):
     assert re.fullmatch(r"http://127\.0\.0\.1:\d+", base)
     context = browser.new_context(viewport={"width": width, "height": 800}, service_workers="block",
                                   accept_downloads=False)
@@ -47,14 +53,14 @@ def visit(browser, base, width, student, writes, stall=None):
 
     def inspect(request):
         # Also inspect redirects, which Playwright may follow without another route callback.
-        if not allowed(base, request):
+        if not allowed(base, request, review):
             errors.append("unexpected request")
         if request.method == "POST":
             writes.append(request.url.removeprefix(base).split("/")[-1])
 
     def restrict(route):
         request = route.request
-        if not allowed(base, request):
+        if not allowed(base, request, review):
             return route.abort()
         if stall and request.url == base + stall:
             stalled.append(route)

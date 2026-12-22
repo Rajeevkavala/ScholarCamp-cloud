@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -936,6 +936,253 @@ test("P21 only exact job and listing references are compatible for tailored docu
     { id: "4", revision: 4, tailoredJob: "other", tailoredListing: "abc" },
   ];
   assert.deepEqual(permitted(rows, "first", "abc"), [{ id: "1", revision: 1 }, { id: "2", revision: 2 }]);
+});
+
+
+async function readyPractice(t, group = "Blue") {
+  const f = await fixture(t);
+  const a = await f.login();
+  assert.equal((await f.request(a, "/profile", { revision: 0, intent: "confirm", ...synthetic })).status, 303);
+  const version = sampleVersion(f.directory);
+  const form = await practice(f, a);
+  const response = await form.save({ version, group });
+  assert.equal(response.status, 303);
+  const path = response.headers.get("location");
+  const view = (suffix = "", cookie = a) => readPage(f.request, cookie, path + suffix);
+  const review = async (cookie = a) => approval(await view("/review", cookie));
+  const confirm = (body, cookie = a) => f.request(cookie, path + "/confirm", body);
+  const database = new DatabaseSync(join(f.directory, "jobs", "imports.sqlite"));
+  t.after(() => database.close());
+  const counts = () => ["practice_attempts", "practice_receipts", "practice_events"].map(table =>
+    database.prepare("SELECT COUNT(*) AS n FROM " + table).get().n);
+  return { ...f, a, version, path, view, review, confirm, database, counts };
+}
+
+function approval(html) {
+  const ticket = html.match(/name="review" value="([a-f0-9-]{36})"/);
+  assert.ok(ticket);
+  return { review: ticket[1], acknowledge: "local" };
+}
+
+test("P22 exact review and repeated clicks create one private receipt and event outside application history", async t => {
+  const f = await readyPractice(t);
+  const tracked = await track(f, f.a);
+  const before = tracked.read();
+  const html = await f.view("/review");
+  for (const term of ["ScholarCamp practice desk", "Ready for review", "Sample Student", "Java graduate engineer",
+    "2027", "Blue · Your selection", "Résumé V1", f.version, "Nothing was sent", "Confirm local practice"]) {
+    assert.ok(html.includes(term), term);
+  }
+  assert.doesNotMatch(html, /789123|Other role|Private profile|type="file"|<script/);
+  assert.deepEqual(f.counts(), [0, 0, 0]);
+  const body = approval(html);
+  sampleVersion(f.directory);
+  const replies = await Promise.all([f.confirm(body), f.confirm(body), f.confirm(body)]);
+  for (const reply of replies) {
+    assert.equal(reply.status, 303);
+    assert.equal(reply.headers.get("location"), f.path);
+    assert.equal(reply.headers.get("cache-control"), "no-store");
+  }
+  const page = await f.view();
+  assert.match(page, /Confirmed locally · Nothing was sent/);
+  assert.doesNotMatch(page, /Applied|Confirm local practice|Résumé V2|<form/);
+  const [event] = f.store.previews.events("student-a");
+  assert.ok(page.includes(event.receipt));
+  assert.equal((await f.confirm(body)).status, 303);
+  assert.equal((await f.request(f.a, f.path + "/edit")).status, 409);
+  assert.equal((await f.request(f.a, f.path + "/cancel", { basis: "0".repeat(64) })).status, 409);
+  assert.equal((await f.request(f.a, "/profile", { revision: 1, year: "2029", intent: "confirm" })).status, 303);
+  assert.equal(await f.view(), page);
+  assert.equal(await f.view("", await f.login()), page);
+  assert.deepEqual(f.counts(), [1, 1, 1]);
+  assert.deepEqual(tracked.read(), before);
+  for (const suffix of ["", "?view=board"]) {
+    const trackerPage = await readPage(f.request, f.a, tracker + suffix);
+    assert.equal(trackerPage.split(event.receipt).length, 2);
+    assert.match(trackerPage, /Local practice events/);
+    assert.match(trackerPage, /1 record ·/);
+  }
+  const csv = await (await f.request(f.a, tracker + "/export.csv")).text();
+  assert.ok(!csv.includes(event.receipt));
+  assert.doesNotMatch(csv, /local-practice|Sample Student/);
+  const b = await f.login("student-b");
+  assert.equal((await f.request(b, f.path)).status, 404);
+  assert.deepEqual(f.store.previews.events("student-b"), []);
+  assert.ok(!(await readPage(f.request, b, tracker)).includes(event.receipt));
+});
+
+test("P22 requires a session-specific review, explicit acknowledgement, correct target, origin and live owner", async t => {
+  const f = await readyPractice(t);
+  const b = await f.login("student-b"), another = await f.login();
+  const body = await f.review();
+  assert.equal((await f.confirm(body, another)).status, 409);
+  assert.equal((await f.confirm(body, b)).status, 404);
+  assert.equal((await f.request(b, f.path + "/review")).status, 404);
+  for (const origin of [null, "https://example.invalid"]) {
+    assert.equal((await f.request(f.a, f.path + "/confirm", body, origin)).status, 403);
+  }
+  for (const fields of [{ review: body.review }, { ...body, acknowledge: "no" }, ...[
+    "owner", "destination", "role", "group", "version", "attachment", "redirect", "failure",
+  ].map(key => ({ ...body, [key]: "changed" }))]) assert.equal((await f.confirm(fields)).status, 400);
+  assert.equal((await f.confirm({ ...body, review: "x".repeat(1100) })).status, 413);
+  assert.equal((await f.confirm({ ...body, review: randomUUID() })).status, 409);
+  assert.equal((await f.request(f.a, f.path + "/confirm?target=changed", body)).status, 400);
+  assert.equal((await f.request(f.a, f.path + "/confirm")).status, 404);
+  const other = await practice(f, f.a, "demo-02");
+  const path = (await other.save({ version: f.version, group: "Blue" })).headers.get("location");
+  assert.equal((await f.request(f.a, path + "/confirm", body)).status, 409);
+  f.advance(31);
+  assert.equal((await f.confirm(body)).status, 401);
+  assert.equal((await f.request(f.a, f.path)).status, 303);
+  assert.equal((await f.confirm(body, await f.login())).status, 409);
+  assert.deepEqual(f.counts(), [0, 0, 0]);
+  for (const [mode, flag] of [["test", "1"], ["production", "1"], ["development", "0"]]) {
+    const off = await fixture(t, mode, flag);
+    assert.equal((await off.request(null, f.path + "/review")).status, 404);
+    assert.equal((await off.request(null, f.path + "/confirm", body)).status, 404);
+    assert.deepEqual(readdirSync(off.directory), []);
+  }
+});
+
+test("P22 missing inputs, editing, changed revision, stale confirmed facts and cancellation invalidate reviews", async t => {
+  const f = await readyPractice(t, "");
+  assert.equal((await f.request(f.a, f.path + "/review")).status, 409);
+  assert.match(await f.view(), /Needs input/);
+  const edit = async group => {
+    const form = await practice(f, f.a, "demo-01", "/" + f.path.split("/").at(-1) + "/edit");
+    assert.equal((await form.save({ version: f.version, group })).status, 303);
+  };
+  await edit("Green");
+  const first = await f.review();
+  await f.view("/edit");
+  assert.equal((await f.confirm(first)).status, 409);
+  const secondSession = await f.login();
+  const second = await f.review(secondSession);
+  await edit("Blue");
+  assert.equal((await f.confirm(second, secondSession)).status, 409);
+  const third = await f.review();
+  assert.equal((await f.request(f.a, "/profile", { revision: 1, year: "2028", intent: "confirm" })).status, 303);
+  assert.equal((await f.confirm(third)).status, 409);
+  await edit("Blue");
+  const html = await f.view("/review");
+  const basis = html.match(/name="basis" value="([a-f0-9]{64})"/)[1];
+  const cancelled = await f.request(f.a, f.path + "/cancel", { basis });
+  assert.equal(cancelled.status, 303);
+  assert.match(await readPage(f.request, f.a, cancelled.headers.get("location")), /Local practice cancelled/);
+  assert.equal((await f.confirm(approval(html))).status, 404);
+  assert.deepEqual(f.counts(), [0, 0, 0]);
+});
+
+test("P22 changed listing, exact responses or document metadata cannot reuse a review", async t => {
+  const f = await readyPractice(t);
+  const body = await f.review();
+  const db = f.database;
+  // Simulate a changed source without advancing the edit number in the isolated fixture.
+  const data = db.prepare("SELECT data FROM local_previews").get().data;
+  const change = db.prepare("UPDATE local_previews SET data = ?");
+  for (const patch of [{ group: "Green" }, { document: { id: f.version, revision: 9 } }, { role: "Other role" }]) {
+    change.run(JSON.stringify({ ...JSON.parse(data), ...patch }));
+    assert.ok([404, 409].includes((await f.confirm(body)).status));
+  }
+  change.run(data);
+  db.exec(`UPDATE demo_jobs SET listing = json_set(listing, '$.title', 'Other role') WHERE id = 'demo-01'`);
+  assert.equal((await f.confirm(body)).status, 409);
+  assert.deepEqual(f.counts(), [0, 0, 0]);
+});
+
+test("P22 event write failure rolls back the receipt and remains pending without replay even after recovery", async t => {
+  const f = await readyPractice(t);
+  const body = await f.review();
+  f.database.exec(`CREATE TRIGGER test_interrupt BEFORE INSERT ON practice_events
+    BEGIN SELECT RAISE(ABORT, 'test interruption'); END`);
+  assert.equal((await f.confirm(body)).status, 303);
+  f.database.exec("DROP TRIGGER test_interrupt");
+  for (let i = 0; i < 2; i++) {
+    const page = await f.view();
+    assert.match(page, /Uncertain result/);
+    assert.match(page, /Pending review · Nothing was sent/);
+    assert.doesNotMatch(page, /<form|id="receipt"/);
+    assert.equal((await f.confirm(body)).status, 303);
+    assert.equal((await f.request(f.a, f.path + "/review")).headers.get("location"), f.path);
+    assert.equal((await f.request(f.a, f.path + "/edit")).status, 409);
+    assert.deepEqual(f.counts(), [1, 0, 0]);
+  }
+  const reopened = localJobs(f.directory).previews;
+  assert.equal(reopened.outcome("student-a", "demo-01", reopened.read("student-a", "demo-01")).state, "pending");
+  assert.deepEqual(reopened.events("student-a"), []);
+  assert.deepEqual(f.store.applications.list("student-a"), []);
+});
+
+test("P22 an ignored event insert cannot leave a receipt without its practice event", async t => {
+  const f = await readyPractice(t);
+  const body = await f.review();
+  f.database.exec(`CREATE TRIGGER test_skip BEFORE INSERT ON practice_events
+    BEGIN SELECT RAISE(IGNORE); END`);
+  assert.equal((await f.confirm(body)).status, 303);
+  assert.match(await f.view(), /Pending review/);
+  assert.deepEqual(f.counts(), [1, 0, 0]);
+});
+
+test("P22 two processes race independent reviews, then reconcile the same receipts after restart", async t => {
+  const f = await readyPractice(t);
+  const receipts = new Map();
+  async function secondServer(run) {
+    const child = spawn(process.execPath, ["src/server.ts"], {
+      env: { NODE_ENV: "development", SCHOLARCAMP_DEMO_ACCOUNTS: "1", SCHOLARCAMP_DEMO_DATA_DIR: f.directory, PORT: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let noisy = false;
+    const closed = once(child, "close");
+    child.stderr.on("data", () => { noisy = true; });
+    try {
+      const [line] = await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+      child.stdout.on("data", () => { noisy = true; });
+      const base = line.toString().trim().replace("ScholarCamp is listening at ", "");
+      assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+      let cookie = "";
+      const request = (path, body) => {
+        assert.ok(path === "/sign-in" || /^\/jobs\/demo-0[1-6]\/preview\/[a-f0-9-]{36}(\/review|\/confirm)?$/.test(path));
+        return fetch(base + path, {
+          method: body ? "POST" : "GET", redirect: "manual", body: body && new URLSearchParams(body),
+          headers: { connection: "close", origin: base, cookie },
+        });
+      };
+      const login = await request("/sign-in", { account: "student-a" });
+      assert.equal(login.status, 303);
+      cookie = login.headers.get("set-cookie").split(";")[0];
+      await run(request);
+    } finally {
+      child.kill();
+      await closed;
+      assert.equal(noisy, false);
+    }
+  }
+  await secondServer(async request => {
+    for (let i = 1; i <= 6; i++) {
+      const form = i > 1 && await practice(f, f.a, "demo-0" + i);
+      const path = form ? (await form.save({ version: f.version, group: "Blue" })).headers.get("location") : f.path;
+      const first = approval(await readPage(f.request, f.a, path + "/review"));
+      const second = approval(await (await request(path + "/review")).text());
+      assert.ok(first.review !== second.review);
+      const confirm = path + "/confirm";
+      const replies = await Promise.all([f.request(f.a, confirm, first), request(confirm, second)]);
+      for (const reply of replies) {
+        assert.equal(reply.status, 303);
+        assert.equal(reply.headers.get("location"), path);
+      }
+      const receipt = await readPage(f.request, f.a, path);
+      assert.match(receipt, /Confirmed locally/);
+      assert.equal(await (await request(path)).text(), receipt);
+      receipts.set(path, receipt);
+      assert.deepEqual(f.counts(), [i, i, i]);
+    }
+  });
+  await secondServer(async request => {
+    for (const [path, receipt] of receipts) assert.equal(await (await request(path)).text(), receipt);
+  });
+  assert.deepEqual(f.counts(), [6, 6, 6]);
+  assert.equal(new Set(f.store.previews.events("student-a").map(e => e.receipt)).size, 6);
+  assert.deepEqual(f.store.applications.list("student-a"), []);
 });
 
 const feedPath = "/jobs/feed";

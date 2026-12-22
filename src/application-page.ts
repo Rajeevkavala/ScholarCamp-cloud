@@ -4,6 +4,7 @@ import { closed, effective, next, statuses, usesResume, type Attempt, type Event
   type JobSnapshot, type Row, type Step } from "./application.ts";
 import { followUp, type Details, type TrackerEntry } from "./attempt-notes.ts";
 import { dates, type Filter } from "./tracker.ts";
+import type { PracticeEvent } from "./practice.ts";
 import { styles } from "./job-page.ts";
 import type { VersionInfo } from "./version-store.ts";
 import type { Letter } from "./letter-store.ts";
@@ -100,7 +101,8 @@ function filters(view: string, f: Filter, suffix: string, count: number) {
       have a leading apostrophe. Import as text to preserve wording and dates.</p>`;
 }
 
-export function trackerPage(view: "board" | "table", rows: TrackerEntry[], f: Filter, suffix: string, today: string) {
+export function trackerPage(view: "board" | "table", rows: TrackerEntry[], f: Filter, suffix: string, today: string,
+  practice: PracticeEvent[]) {
   const entries = rows.map(({ job, id, attempt, current, details }) => {
     const href = id ? root + "/" + id + suffix : root + "/job/" + job.id;
     const name = id ? `Attempt ${attempt}` : "Bookmark";
@@ -131,7 +133,13 @@ export function trackerPage(view: "board" | "table", rows: TrackerEntry[], f: Fi
     ${filters(view, f, suffix, entries.length)}
     ${!entries.length ? (suffix ? '<p role="status">No matches. Adjust or clear the filters.</p>' :
       '<p role="status">No entries yet. Save a job or open an opportunity and choose Track application.</p>')
-      : view === "board" ? board : table}`, css);
+      : view === "board" ? board : table}
+    ${practice.length ? `<section class="panel" aria-label="Local practice events">
+      <h2>Local practice events</h2>
+      <p>Synthetic practice only. Nothing was sent. Excluded from application counts, filters and CSV.</p>
+      <ul>${practice.map(e => `<li>Confirmed locally · ${escape(e.role)} · Résumé V${e.revision}
+        · <a href="/jobs/${e.job}/preview/${e.draft}">Practice receipt ${escape(e.receipt)}</a></li>`).join("")}</ul>
+    </section>` : ""}`, css);
 }
 
 function metadata(job: JobSnapshot) {

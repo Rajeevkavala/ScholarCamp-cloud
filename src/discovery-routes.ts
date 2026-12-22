@@ -29,7 +29,9 @@ export function discoveryRoutes(store: DiscoveryStore, now: () => number) {
   router.get("/:id", (req, res) => {
     const item = store.opportunity(res.locals.owner, req.params.id);
     if (!item) return res.sendStatus(404);
-    res.send(opportunityPage(item, res.locals.filters, utcDay(now())));
+    const cancelled = req.session.cancelledPractice === item.id;
+    if (cancelled) delete req.session.cancelledPractice;
+    res.send(opportunityPage(item, res.locals.filters, utcDay(now()), cancelled));
   });
   router.post("/:id/saved", express.urlencoded({ extended: false, inflate: false, limit: "1kb", parameterLimit: 4 }),
     (req, res) => {
