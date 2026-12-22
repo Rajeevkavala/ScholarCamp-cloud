@@ -31,7 +31,8 @@ export function createApp(env: NodeJS.ProcessEnv = process.env, now = Date.now, 
   if (demo) {
     const directory = env.SCHOLARCAMP_DEMO_DATA_DIR;
     app.use(demoAccounts(now, localProfiles(directory), localResumes(directory), localVersions(directory),
-      localJobs(directory, now), localSocial(directory, now), localStudy(directory, now), testDraft, testInterview));
+      localJobs(directory, now), localSocial(directory, now), localStudy(directory, now), testDraft, testInterview,
+      env.SCHOLARCAMP_VOICE_MOCK === "1" && env.VERCEL === undefined));
   }
   app.use((_req, res) => res.status(404).type("text").send("Not found"));
   return app;

@@ -17,11 +17,11 @@ function form(html) {
   return Object.fromEntries([...html.matchAll(/type="hidden" name="(\w+)" value="([a-f0-9-]+)"/g)].map(m => [m[1], m[2]]));
 }
 
-async function fixture(t, double, mode = "development", flag = "1") {
+async function fixture(t, double, mode = "development", flag = "1", extra = {}) {
   const directory = mkdtempSync(join(tmpdir(), "scholarcamp-interview-"));
   let time = Date.parse("2027-01-12T12:00:00Z");
   const server = createServer(createApp({
-    NODE_ENV: mode, SCHOLARCAMP_DEMO_ACCOUNTS: flag, SCHOLARCAMP_DEMO_DATA_DIR: directory,
+    ...extra, NODE_ENV: mode, SCHOLARCAMP_DEMO_ACCOUNTS: flag, SCHOLARCAMP_DEMO_DATA_DIR: directory,
   }, () => time, undefined, double)).listen(0, "127.0.0.1");
   t.after(async () => {
     await server[Symbol.asyncDispose]();
@@ -29,9 +29,9 @@ async function fixture(t, double, mode = "development", flag = "1") {
   });
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
-  async function request(cookie, path, body, source = origin) {
+  async function request(cookie, path, body, source = origin, headers = {}) {
     const r = await fetch(origin + path, { redirect: "manual", method: body ? "POST" : "GET",
-      headers: { connection: "close", ...cookie && { cookie }, ...body && { origin: source } },
+      headers: { ...headers, connection: "close", ...cookie && { cookie }, ...body && { origin: source } },
       body: body && new URLSearchParams(body) });
     if (flag === "1" && mode === "development") assert.equal(r.headers.get("cache-control"), "no-store");
     return r;
@@ -243,4 +243,66 @@ test("P28 only explicit development demo with owned job and confirmed profile ca
   assert.equal((await f.request(null, home)).status, 303);
   assert.equal((await f.request(null, home, {})).status, 401);
   assert.equal(f.jobs.interviews.history(owner).length, 0);
+});
+
+const voice = { SCHOLARCAMP_VOICE_MOCK: "1" };
+const assets = [home + "/voice.js", home + "/voice-session.js"];
+
+test("P34 text only by default, in hosted mode or behind a proxy, and no production routes", async t => {
+  for (const extra of [{}, { ...voice, VERCEL: "1" }, { SCHOLARCAMP_VOICE_MOCK: "true" }]) {
+    const f = await fixture(t, undefined, "development", "1", extra);
+    const { a, round } = await f.setup();
+    assert.doesNotMatch(await f.read(a, round), /voice|<script/);
+    for (const path of assets) assert.equal((await f.request(a, path)).status, 404);
+  }
+  const off = await fixture(t, undefined, "production", "1", voice);
+  for (const path of [home, ...assets]) assert.equal((await off.request(null, path)).status, 404);
+  const f = await fixture(t, undefined, "development", "1", voice);
+  const { a, round } = await f.setup();
+  for (const name of ["x-forwarded-for", "forwarded", "via"]) {
+    const get = path => f.request(a, path, undefined, undefined, { [name]: "proxy" });
+    const response = await get(round);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(response.headers.get("content-security-policy"), /script-src/);
+    assert.doesNotMatch(await response.text(), /voice|<script/);
+    for (const path of assets) assert.equal((await get(path)).status, 404);
+  }
+});
+
+test("P34 local active turns only, protected scripts and no bypass of the owner-bound text form", async t => {
+  const f = await fixture(t, undefined, "development", "1", voice);
+  const { a, round, path, act, start } = await f.setup();
+  for (const url of [home, path]) assert.doesNotMatch(await f.read(a, url), /voice|<script/);
+  for (const asset of assets) {
+    const r = await f.request(a, asset);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get("content-type"), /javascript/);
+    assert.doesNotMatch(await r.text(), /getUserMedia|MediaRecorder|SpeechRecognition|fetch\(|sendBeacon|localStorage|sessionStorage/);
+    assert.equal((await f.request(null, asset)).status, 303);
+    assert.equal((await f.request(a, asset + "?mode=anything")).status, 404);
+  }
+  await act("save", "Saved text");
+  const response = await f.request(a, round);
+  assert.equal(response.headers.get("permissions-policy"), "microphone=(), camera=()");
+  assert.match(response.headers.get("content-security-policy"), /script-src 'self'/);
+  const html = await response.text();
+  assert.match(html, /<\/form>[\s\S]*id="voice" hidden/);
+  const b = await f.login("student-b");
+  const post = { ...form(html), action: "answer", answer: "Text only" };
+  assert.equal((await f.request(b, round)).status, 404);
+  assert.equal((await f.request(b, round, post)).status, 404);
+  assert.equal((await f.request(a, round, post, "null")).status, 403);
+  assert.equal((await f.request(a, round, { ...post, action: "voice" })).status, 400);
+  assert.equal((await f.request(a, round, { ...post, transcript: "extra" })).status, 413);
+  assert.equal(f.jobs.interviews.read(owner, start.id).draft, "Saved text");
+  await act("answer", "Saved text\nReviewed edit");
+  assert.equal((await f.request(a, round, post)).status, 409);
+  assert.equal(f.jobs.interviews.read(owner, start.id).turns[0].answer, "Saved text\nReviewed edit");
+  for (let i = 0; i < 3; i++) await act("skip");
+  assert.doesNotMatch(await f.read(a, round), /voice|<script/);
+  await act("finish");
+  assert.doesNotMatch(await f.read(a, round), /voice|<script/);
+  f.expire();
+  for (const url of [round, ...assets]) assert.equal((await f.request(a, url)).status, 303);
+  assert.equal((await f.request(a, round, post)).status, 401);
 });

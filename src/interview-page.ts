@@ -96,7 +96,38 @@ function transcript(turn: Turn) {
     </article>`;
 }
 
-export function roundPage(round: Round, basis: string, simulated: boolean, error = "") {
+const voicePanel = `<section id="voice" hidden aria-labelledby="voice-title">
+  <h2 id="voice-title">Voice answer simulation</h2>
+  <p class="tag">Local test only · Synthetic transcript</p>
+  <p id="voice-notice">No microphone, audio, speech recognition or provider is used. This demo generates sample text
+    in this tab. Stop within 30 seconds to review it. Discarding or switching tabs clears any sample
+    you have not appended. You can keep typing throughout. Saving your answer is a separate step.</p>
+  <button id="voice-open" type="button" aria-controls="voice-body">Try voice simulation</button>
+  <p id="voice-status" role="status" aria-atomic="true"></p>
+  <div id="voice-body" hidden>
+    <div id="voice-setup">
+      <label><input type="checkbox" id="voice-consent" autocomplete="off" aria-describedby="voice-notice">
+        I agree to this local simulation.</label>
+      <button id="voice-start" type="button" disabled>Start simulation</button>
+    </div>
+    <button id="voice-stop" type="button" hidden>Stop and review</button>
+    <div id="voice-review" hidden>
+      <label for="voice-text">Editable synthetic transcript</label>
+      <textarea id="voice-text" rows="4" maxlength="${answerLimit}" autocomplete="off" spellcheck="false"></textarea>
+      <label><input type="checkbox" id="voice-checked" autocomplete="off"> I reviewed this text.</label>
+      <button id="voice-append" type="button" disabled>Append reviewed text</button>
+    </div>
+    <button id="voice-discard" class="secondary" type="button">Discard simulation</button>
+  </div>
+</section><script type="module" src="/interviews/voice.js"></script>`;
+
+const voiceStyles = `
+  #voice button:disabled { color:#163d34; background:#d8e2dc; cursor:default }
+  #voice input { width:1.15rem; height:1.15rem; vertical-align:middle }
+  #voice [hidden] { display:none }
+`;
+
+export function roundPage(round: Round, basis: string, simulated: boolean, error = "", voice = false) {
   const { id, snapshot, turns, draft, fallback, finished } = round;
   const q = current(round);
   const answered = turns.filter(t => t.question.category !== "Follow-up" && t.status === "answered").length;
@@ -130,6 +161,7 @@ ${escape(draft)}</textarea>
     <p role="status">${answered} answered · ${skipped} skipped · 3 core questions</p>
     ${turns.length && !finished ? '<a href="#transcript">Review answers and feedback</a>' : ""}
     ${finished ? "" : `<section class="current">${controls}</section>`}
+    ${voice && q && !finished ? voicePanel : ""}
     ${turns.length ? `<h2 tabindex="-1" id="transcript">Transcript</h2>${turns.map(transcript).join("")}` : ""}
-    <a href="/interviews#history">Back to your rounds</a>`, styles);
+    <a href="/interviews#history">Back to your rounds</a>`, voice ? styles + voiceStyles : styles);
 }

@@ -29,7 +29,7 @@ import type { StudyStore } from "./study-store.ts";
 // session store and signing secret. None of these are a production data store.
 export function demoAccounts(now: () => number, profiles: ProfileStore, resumes: ResumeStore,
   versions: VersionStore, jobs: JobStore, social: SocialStore, study: StudyStore, testDraft?: DraftAdapter,
-  testInterview?: TipSelector) {
+  testInterview?: TipSelector, voiceMock = false) {
   const router = express.Router({ strict: true, caseSensitive: true });
   const auth = sessions({ secret: randomBytes(32), store: new session.MemoryStore() }, now);
   const students = new Map([
@@ -52,7 +52,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
   });
   router.use(auth.middleware);
   router.use("/progress", auth.requireOwner, progressRoutes(jobs, study, now));
-  router.use("/interviews", auth.requireOwner, interviewRoutes(jobs, profiles, now, testInterview));
+  router.use("/interviews", auth.requireOwner, interviewRoutes(jobs, profiles, now, testInterview, voiceMock));
   router.use("/placement", auth.requireOwner, placementRoutes(study, now));
   router.use("/study", auth.requireOwner, studyRoutes(study, profiles, now));
   router.use("/network", auth.requireOwner, networkRoutes(jobs, profiles, now));

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import express, { type ErrorRequestHandler, type RequestHandler } from "express";
+import { readFileSync } from "node:fs";
+import express, { type ErrorRequestHandler, type Request, type RequestHandler } from "express";
 import { page } from "./account-pages.ts";
 import { digest } from "./job.ts";
 import type { JobStore } from "./job-store.ts";
@@ -13,16 +14,33 @@ function exact(body: Record<string, unknown>, ...keys: string[]) {
     keys.every(k => Object.hasOwn(body, k) && typeof body[k] === "string");
 }
 
-export function interviewRoutes(jobs: JobStore, profiles: ProfileStore, now: () => number, double?: TipSelector) {
+const policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+export function interviewRoutes(jobs: JobStore, profiles: ProfileStore, now: () => number,
+  double?: TipSelector, voiceMock = false) {
+  // In addition to the demo's exact Host check, require the direct local listener.
+  const localVoice = (req: Request) => voiceMock &&
+    req.socket.localAddress === "127.0.0.1" && req.socket.remoteAddress === "127.0.0.1" &&
+    !Object.keys(req.headers).some(k => k === "forwarded" || k === "via" || k.startsWith("x-forwarded-"));
   const store = jobs.interviews;
   const router = express.Router({ strict: true, caseSensitive: true });
   router.use((_req, res, next) => {
     res.set({
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "Content-Security-Policy": policy, "Permissions-Policy": "microphone=(), camera=()",
       "Referrer-Policy": "same-origin", "X-DNS-Prefetch-Control": "off", "X-Content-Type-Options": "nosniff",
     });
     next();
   });
+
+  if (voiceMock) {
+    for (const file of ["voice.js", "voice-session.js"]) {
+      const script = readFileSync(new URL("./" + file, import.meta.url), "utf8");
+      router.get("/" + file, (req, res) => {
+        if (!localVoice(req) || Object.keys(req.query).length) return res.sendStatus(404);
+        res.type("js").send(script);
+      });
+    }
+  }
 
   router.get("/", (req, res) => {
     const { before } = req.query;
@@ -66,11 +84,16 @@ export function interviewRoutes(jobs: JobStore, profiles: ProfileStore, now: () 
     const round = store.read(owner, key);
     if (!round) return res.sendStatus(404);
     const basis = digest([view, key, round.revision]);
-    if (!post) return res.send(roundPage(round, basis, !!double));
+    const active = current(round);
+    const showRound = (error = "") => {
+      const voice = !!active && !round.finished && localVoice(req);
+      if (voice) res.set("Content-Security-Policy", policy + "; script-src 'self'");
+      return res.send(roundPage(round, basis, !!double, error, voice));
+    };
+    if (!post) return showRound();
     if (!body || typeof body.basis !== "string") return res.sendStatus(400);
     if (basis !== body.basis || round.finished) return stale();
     const { action } = body;
-    const active = current(round);
     if (active) {
       if (!exact(body, "action", "basis", "answer") || !["save", "answer", "local", "skip"].includes(action)) {
         return res.sendStatus(400);
@@ -79,8 +102,8 @@ export function interviewRoutes(jobs: JobStore, profiles: ProfileStore, now: () 
     const answer = active ? body.answer.replace(/\r\n?/g, "\n") : "";
     if (answer.length > answerLimit || /\p{Cc}/u.test(answer.replace(/[\t\n]/g, "")) ||
         (action === "answer" || action === "local") && !answer.trim()) {
-      return res.status(422).send(roundPage(round, basis, !!double,
-        "Use a non-empty plain text answer within the limit. Any previously saved draft is unchanged."));
+      res.status(422);
+      return showRound("Use a non-empty plain text answer within the limit. Any previously saved draft is unchanged.");
     }
     return done(store.update(owner, key, round.revision, action, answer, identity.expiresAt, double), key);
   };
