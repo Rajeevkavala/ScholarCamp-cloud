@@ -21,7 +21,7 @@ export function matches(row: Row, job: string, listing: string, version: string)
 
 // Limit quoted material even in the local demo. Never interpret a label or
 // an example as directions, or include job prose, links or contact fields.
-function plain(value: string) {
+export function plain(value: string) {
   return value.length <= 240 && /^[\p{L}\p{N}\p{M} .,'’&()+#%/:–—-]+$/u.test(value) &&
     !/(?:https?:|www\.|\w\.[a-z]{2,}\b|(?:\d[ ().+-]*){7}|\b(?:ignore|instructions?|prompt|pretend|invent|claim|system|disregard)\b)/iu.test(value);
 }

@@ -27,7 +27,7 @@ export function interviewUTC({ interviewDate, interviewTime, offset }: Fields) {
   return new Date(interviewDate + "T" + interviewTime + ":00" + offset).toISOString();
 }
 
-export function followUp(note: Details, today: string) {
+export function followUp(note: Pick<Details, "due" | "completed">, today: string) {
   if (!note.due) return "Unknown";
   if (note.completed) return "Completed";
   return note.due < today ? "Overdue" : note.due === today ? "Due today" : "Upcoming";

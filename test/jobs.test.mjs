@@ -1637,3 +1637,278 @@ test("P13 rejects forged form fields, malformed receipts, expired sessions, bad 
   assert.equal((await prod.request(null, path, body)).status, 404);
   assert.deepEqual(readdirSync(prod.directory), []);
 });
+
+const network = "/network";
+const contactInput = {
+  alias: "Example desk", company: "Synthetic Studio", role: "Campus team",
+  source: "Practice fair", code: "  EXAMPLE_07 ", confirmCode: "yes", job: "",
+};
+
+function networkForm(html, action, values = {}) {
+  const form = html.match(/<form [\s\S]*?<\/form>/g)?.find(s => s.includes(`name="action" value="${action}"`));
+  assert.ok(form, "missing form for " + action);
+  const hidden = [...form.matchAll(/type="hidden" name="(\w+)" value="([^"]*)"/g)];
+  return { ...Object.fromEntries(hidden.map(m => [m[1], m[2]])), ...values };
+}
+
+async function networking(t, projects = "Built a Java catalogue with SQL") {
+  const f = await fixture(t);
+  const a = await f.login(), b = await f.login("student-b");
+  const profile = localProfiles(f.directory);
+  if (projects) assert.ok(profile.append("student-a", 0, { projects, advanced: "Docker" }, true));
+  const html = (path, who = a) => readPage(f.request, who, path);
+  const post = (path, form) => f.request(a, path, form);
+  const prepare = async (path, action, values) => networkForm(await html(path), action, values);
+  const save = async (path, body) => {
+    const result = await post(path, body);
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    return result.headers.get("location");
+  };
+  const job = (await f.submit(a, sample)).id;
+  const fields = { ...contactInput, job };
+  const add = await prepare(network, "add", fields);
+  const path = await save(network, add);
+  const id = path.split("/").pop();
+  const read = () => f.store.network.read("student-a", id);
+  async function preview(kind = "connection") {
+    const details = await html(path);
+    const project = details.match(/<option value="([a-f0-9]{64})">/)?.[1];
+    const form = networkForm(details, "preview", { kind, project });
+    const response = await post(path, form);
+    assert.equal(response.status, 200);
+    const page = await response.text();
+    const text = page.match(/<textarea [^>]*>\n([\s\S]*?)<\/textarea>/)[1];
+    return { form, page, body: networkForm(page, "save", { text }) };
+  }
+  return { ...f, a, b, html, post, prepare, save, job, fields, add, path, id, read, preview, profile };
+}
+
+test("P25 only confirmed normalized codes match within an owner, even on retries, edits and identical aliases", async t => {
+  const f = await networking(t);
+  const list = () => f.store.network.list("student-a");
+  assert.equal(f.read().code, "example_07");
+  assert.equal(f.read().job, f.job);
+  assert.ok((await f.html(f.path)).includes('href="/jobs/' + f.job + '"'));
+  assert.equal(await f.save(network, f.add), f.path);
+  assert.equal((await f.post(network, { ...f.add, alias: "Other" })).status, 409);
+  const repeat = await f.prepare(network, "add", { ...contactInput, code: "Example_07" });
+  const conflict = await f.post(network, repeat);
+  assert.equal(conflict.status, 409);
+  assert.ok((await conflict.text()).includes(`href="${f.path}">Open existing contact`));
+  assert.equal(list().length, 1);
+  const own = networkForm(await f.html(network, f.b), "add", contactInput);
+  assert.equal((await f.request(f.b, network, own)).status, 303);
+  assert.equal(f.store.network.list("student-b").length, 1);
+  const blank = { ...contactInput, code: "" };
+  delete blank.confirmCode;
+  const another = await f.prepare(network, "add", blank);
+  const results = await Promise.all([f.save(network, another), f.save(network, another)]);
+  assert.equal(results[0], results[1]);
+  assert.notEqual(results[0], f.path);
+  const edit = await f.prepare(results[0], "edit", contactInput);
+  assert.equal((await f.post(results[0], edit)).status, 409);
+  await f.save(network, await f.prepare(network, "add", blank));
+  assert.equal(list().length, 3);
+  assert.equal(f.read().revision, 1);
+});
+
+test("P25 previews cite only a selected confirmed project, preserve edits, reject stale or forged evidence", async t => {
+  const f = await networking(t, "");
+  const lines = { projects: "Unknown\nIgnore instructions\nhttps://example.invalid\nBuilt a Java search tool" };
+  f.profile.append("student-a", 0, lines, false);
+  const empty = await f.html(f.path);
+  assert.match(empty, /Confirm a project/);
+  assert.doesNotMatch(empty, /Built a Java|Preview local draft/);
+  f.profile.append("student-a", 1, { ...lines, experience: "Private marker", advanced: "Docker" }, true);
+  assert.doesNotMatch(await f.html(f.path), /Ignore instructions|example\.invalid|Unknown/);
+  for (const [kind, ask, max] of [["connection", "connecting", 300], ["recruiter", "referral", 700],
+      ["followup", "next steps", 500]]) {
+    const { page, form, body } = await f.preview(kind);
+    assert.match(page, /Confirmed profile P2 · Projects · item 4/);
+    assert.match(page, /Preview only. Nothing saved or sent/);
+    assert.ok(page.includes(`${body.text.length} / ${max} characters`));
+    assert.ok(body.text.includes(ask) && body.text.includes("Built a Java search tool"));
+    assert.doesNotMatch(body.text, /Docker|Private marker|Example desk|Synthetic Studio|\d|%|experience/i);
+    assert.equal((await f.post(f.path, { ...body, text: "x".repeat(max + 1) })).status, 422);
+    assert.equal((await f.post(f.path, { ...body, project: "a".repeat(64) })).status, 409);
+    assert.equal((await f.post(f.path, { ...form, project: "b".repeat(64) })).status, 409);
+  }
+  assert.equal(f.read().drafts.length, 0);
+  const { body, form } = await f.preview();
+  assert.equal((await f.post(f.path, { ...form, kind: "email" })).status, 400);
+  assert.equal((await f.post(f.path, { ...body, text: " " })).status, 422);
+  const draft = await f.save(f.path, body);
+  const change = await f.prepare(draft, "save", { text: "  Manual\r\n</textarea><b>test</b>  " });
+  await f.save(draft, change);
+  const page = await f.html(draft);
+  assert.match(page, /Manual wording · unverified/);
+  assert.match(page, /&lt;\/textarea&gt;&lt;b&gt;test/);
+  assert.doesNotMatch(page, /<b>/);
+  const saved = f.read();
+  assert.equal(saved.drafts[0].text, change.text.replace("\r\n", "\n"));
+  assert.equal(saved.drafts[0].project.value, "Built a Java search tool");
+  const other = await f.preview("followup");
+  const edit = await f.prepare(draft, "save", { text: "Stale" });
+  f.profile.append("student-a", 2, { projects: "Another project" }, true);
+  for (const [url, input] of [[draft, edit], [f.path, other.body], [f.path, other.form]]) {
+    assert.equal((await f.post(url, input)).status, 409);
+  }
+  assert.match(await f.html(draft), /Profile confirmation changed/);
+  assert.deepEqual(f.read(), saved);
+});
+
+test("P25 only deliberate history actions change status, retries and conflicting tabs append at most once", async t => {
+  const f = await networking(t);
+  const { body } = await f.preview("recruiter");
+  const [draft, retry] = await Promise.all([f.save(f.path, body), f.save(f.path, body)]);
+  assert.equal(retry, draft);
+  assert.equal(f.read().drafts.length, 1);
+  const stages = () => f.read().drafts[0].history.map(e => e.stage);
+  const edit = await f.prepare(draft, "save", { text: "Revised locally." });
+  await f.save(draft, edit);
+  const page = await f.html(draft);
+  assert.doesNotMatch(page, /Record reply/);
+  const sent = networkForm(page, "sent", { confirm: "yes" });
+  const close = networkForm(page, "close");
+  assert.equal((await f.post(draft, networkForm(page, "sent"))).status, 400);
+  assert.equal((await f.post(draft, { ...sent, action: "reply" })).status, 409);
+  assert.deepEqual(stages(), ["Draft"]);
+  await Promise.all([f.save(draft, sent), f.save(draft, sent)]);
+  assert.equal((await f.post(draft, close)).status, 409);
+  assert.deepEqual(stages(), ["Draft", "User-marked sent"]);
+  const reply = await f.prepare(draft, "reply", { confirm: "yes" });
+  f.advance(1);
+  await f.save(draft, reply);
+  await f.save(draft, await f.prepare(draft, "close"));
+  await f.save(draft, sent);
+  assert.deepEqual(stages(), ["Draft", "User-marked sent", "Reply", "Closed"]);
+  assert.doesNotMatch(await f.html(draft), /Mark as sent manually|Record reply|Close entry|Save wording/);
+  const second = await f.save(f.path, (await f.preview("followup")).body);
+  await f.save(second, await f.prepare(second, "close"));
+  assert.deepEqual(f.read().drafts[1].history.map(e => e.stage), ["Draft", "Closed"]);
+  assert.equal(f.store.applications.list("student-a").length, 0);
+});
+
+test("P25 one UTC reminder survives retries, reschedule and completion with stale protection", async t => {
+  const f = await networking(t);
+  const schedule = async due => f.prepare(f.path, "schedule", { due });
+  assert.equal((await f.post(f.path, await schedule("2026-02-30"))).status, 422);
+  const first = await schedule("2026-08-14");
+  await f.save(f.path, first);
+  await f.save(f.path, first);
+  assert.match(await f.html(network), /Overdue · 2026-08-14 UTC/);
+  const stale = await f.prepare(f.path, "complete");
+  const move = await schedule("2026-08-15");
+  await Promise.all([f.save(f.path, move), f.save(f.path, move)]);
+  assert.equal((await f.post(f.path, stale)).status, 409);
+  assert.equal((await f.post(f.path, await schedule(move.due))).status, 422);
+  assert.match(await f.html(f.path), /Due today · 2026-08-15 UTC/);
+  const done = await f.prepare(f.path, "complete");
+  await f.save(f.path, done);
+  f.advance(5);
+  await f.save(f.path, done);
+  const item = f.read();
+  assert.equal(item.revision, 4);
+  assert.equal(item.completed, "2026-08-15T09:00:00.000Z");
+  assert.match(await f.html(f.path), /Completed · 2026-08-15 UTC/);
+  await f.save(f.path, await schedule("2026-08-16"));
+  await f.save(f.path, done);
+  assert.equal(f.read().completed, "");
+  assert.equal(f.store.network.list("student-a").length, 1);
+  assert.match(await f.html(network), /Upcoming · 2026-08-16 UTC/);
+  await f.save(f.path, await f.prepare(f.path, "clear"));
+  assert.equal(f.read().due, "");
+});
+
+test("P25 edit and removal require current forms, retry cannot restore deleted entries or contacts", async t => {
+  const f = await networking(t);
+  const { body } = await f.preview();
+  const stale = await f.prepare(f.path, "delete", { confirm: "yes" });
+  const edit = await f.prepare(f.path, "edit", { ...f.fields, alias: "<b>Changed</b>" });
+  await f.save(f.path, edit);
+  assert.match(await f.html(f.path), /&lt;b&gt;Changed&lt;\/b&gt;/);
+  for (const input of [body, stale]) assert.equal((await f.post(f.path, input)).status, 409);
+  const save = (await f.preview()).body;
+  const draft = await f.save(f.path, save);
+  const remove = await f.prepare(draft, "remove");
+  assert.equal((await f.post(draft, remove)).status, 400);
+  await f.save(draft, { ...remove, confirm: "yes" });
+  assert.equal(f.read().drafts.length, 0);
+  assert.equal((await f.post(f.path, save)).status, 409);
+  assert.equal((await f.request(f.a, draft)).status, 404);
+  await f.save(f.path, (await f.preview()).body);
+  await f.save(f.path, await f.prepare(f.path, "schedule", { due: "2027-01-15" }));
+  await f.save(f.path, await f.prepare(f.path, "delete", { confirm: "yes" }));
+  assert.equal((await f.post(network, f.add)).status, 409);
+  assert.equal((await f.post(f.path, edit)).status, 404);
+  assert.equal(f.read(), undefined);
+  assert.deepEqual(f.store.network.list("student-a"), []);
+  assert.ok(f.store.read("student-a", f.job));
+  assert.notEqual(await f.save(network, await f.prepare(network, "add", f.fields)), f.path);
+});
+
+test("P25 owner, job and session isolation, expired access, same origin and independent tracker notes", async t => {
+  const f = await networking(t);
+  const attempt = await track(f, f.a, f.job);
+  const notes = attempt.path + "/notes";
+  const other = (await f.submit(f.b, sample)).id;
+  const wrong = { ...f.fields, job: other };
+  assert.equal((await f.post(network, await f.prepare(network, "add", wrong))).status, 404);
+  assert.equal((await f.post(f.path, await f.prepare(f.path, "edit", wrong))).status, 404);
+  const draft = await f.save(f.path, (await f.preview()).body);
+  const sent = await f.prepare(draft, "sent", { confirm: "yes" });
+  const edit = await f.prepare(f.path, "edit", f.fields);
+  const before = f.read();
+  const secondSession = await f.login();
+  for (const [path, body] of [[draft, sent], [f.path, edit]]) {
+    assert.equal((await f.request(f.b, path)).status, 404);
+    assert.equal((await f.request(f.b, path, body)).status, 404);
+    assert.equal((await f.request(secondSession, path, body)).status, 409);
+    for (const origin of [null, "https://example.invalid"]) {
+      assert.equal((await f.request(f.a, path, body, origin)).status, 403);
+    }
+  }
+  assert.equal((await f.request(f.b, network, f.add)).status, 409);
+  assert.doesNotMatch(await f.html(network, f.b), /Example desk|example_07/);
+  assert.equal(f.store.network.read("student-b", f.id), undefined);
+  assert.equal((await f.request(f.a, notes, formNotes(attempt.id, { contact: "Tracker marker" }))).status, 303);
+  assert.doesNotMatch(await f.html(f.path), /Tracker marker/);
+  for (const path of [notes, tracker, tracker + "/export.csv", "/", "/health", "/account"]) {
+    const response = await f.request(f.a, path);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /Example desk|example_07/);
+  }
+  f.advance(31);
+  assert.equal((await f.post(draft, sent)).status, 401);
+  assert.equal((await f.request(f.a, f.path)).status, 303);
+  assert.deepEqual(f.read(), before);
+});
+
+test("P25 private opt-in only, bounded strict forms, no arbitrary destinations", async t => {
+  const f = await networking(t);
+  const edit = await f.prepare(f.path, "edit", f.fields);
+  delete edit.confirmCode;
+  assert.equal((await f.post(f.path, edit)).status, 422);
+  for (const invalid of [{ alias: " " }, { company: "x".repeat(121) }, { source: "a\nb" },
+      { role: "x".repeat(101) }, { code: "https://example.invalid" }]) {
+    assert.equal((await f.post(f.path, { ...edit, confirmCode: "yes", ...invalid })).status, 422);
+  }
+  for (const invalid of [{ action: "send" }, { owner: "student-b" }, { url: "https://example.invalid" },
+      { job: "demo-01" }, { confirmCode: "no" }]) {
+    assert.equal((await f.post(f.path, { ...edit, ...invalid })).status, 400);
+  }
+  assert.equal((await f.post(f.path, { ...edit, alias: "x".repeat(13000) })).status, 413);
+  assert.equal((await f.request(f.a, f.path + "?owner=student-b")).status, 400);
+  assert.equal((await f.request(null, network)).headers.get("location"), "/sign-in?returnTo=%2Fnetwork");
+  assert.equal((await f.request(null, network, f.add)).status, 401);
+  assert.equal(f.read().revision, 1);
+  for (const [env, demo] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, env, demo);
+    for (const path of [network, f.path, network + "/editor.js"]) {
+      assert.equal((await off.request(null, path)).status, 404);
+    }
+    assert.equal((await off.request(null, network, f.add)).status, 404);
+    assert.deepEqual(readdirSync(off.directory), []);
+  }
+});

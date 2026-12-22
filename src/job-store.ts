@@ -8,6 +8,7 @@ import { localApplications, type ApplicationStore } from "./application-store.ts
 import { localLetters, type LetterStore } from "./letter-store.ts";
 import { localFeed, type FeedStore } from "./feed-store.ts";
 import { localPreviews, type PreviewStore } from "./preview-store.ts";
+import { localNetwork, type NetworkStore } from "./network-store.ts";
 
 export type JobSummary = {
   id: string; title: string; employer: string; location: string; postingId: string; importedAt: string;
@@ -23,6 +24,7 @@ export interface JobStore extends DiscoveryStore, CoverageStore {
   letters: LetterStore;
   feed: FeedStore;
   previews: PreviewStore;
+  network: NetworkStore;
   import(owner: string, listing: Listing, raw: Listing): { id: string; duplicate: boolean };
   list(owner: string): JobSummary[];
   read(owner: string, id: string): Job | undefined;
@@ -62,6 +64,7 @@ export function localJobs(directory = ".scholarcamp-demo", now = Date.now): JobS
     letters: localLetters(run, now),
     feed: localFeed(run, now),
     previews: localPreviews(run, directory, now),
+    network: localNetwork(run, directory, now),
     ...localDiscovery(run, now),
     ...localCoverage(run),
     import(owner, listing, raw) {
