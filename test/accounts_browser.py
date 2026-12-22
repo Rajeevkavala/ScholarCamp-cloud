@@ -39,7 +39,7 @@ def journey(page, base):
         tab("button", "Sign out")
         for name in ("Start profile", "Open or resume your profile", "Open résumé editor", "View saved jobs",
                      "View assessments", "View submissions", "View deadlines", "Upload or download a résumé",
-                     "Import a job", "Find opportunities", "Application tracker"):
+                     "Import a job", "Find opportunities", "Application tracker", "Social profile audit"):
             tab("link", name)
         tab("button", action)
 

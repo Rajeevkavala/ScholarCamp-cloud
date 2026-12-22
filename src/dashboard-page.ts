@@ -109,6 +109,7 @@ export function accountPage(student: { label: string; record: string; read: bool
     <nav class="tools" aria-label="Student tools">
       <a href="/resumes">Upload or download a résumé</a><a href="/jobs">Import a job</a>
       <a href="/jobs/discover">Find opportunities</a><a href="/jobs/applications">Application tracker</a>
+      <a href="/social/java">Social profile audit</a>
     </nav>
     <section class="note"><div><h2>Your welcome note</h2>
       <p>Status <strong>${student.read ? "Read" : "Unread"}</strong></p>
