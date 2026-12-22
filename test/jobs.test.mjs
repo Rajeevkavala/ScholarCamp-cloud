@@ -1912,3 +1912,156 @@ test("P25 private opt-in only, bounded strict forms, no arbitrary destinations",
     assert.deepEqual(readdirSync(off.directory), []);
   }
 });
+
+const progressPath = "/progress";
+async function period(f, cookie, from, to) {
+  const reply = await f.request(cookie, progressPath, { from, to });
+  assert.equal(reply.status, 303);
+  const url = reply.headers.get("location");
+  assert.match(url, /^\/progress\?filter=[a-f0-9-]{36}$/);
+  assert.ok(!url.includes(from) && !url.includes(to));
+  return url;
+}
+
+test("P29 four applications, two interviews, one offer across both cohort boundaries and later rejection", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const rows = [];
+  for (const [i, day] of ["04", "05", "06", "07", "03", "08"].entries()) {
+    const job = await f.submit(a, { ...sample, title: "Example & role " + i });
+    const row = await track(f, a, job.id);
+    const applied = change("record-applied", 1, { version: "", date: "2026-08-" + day });
+    assert.equal((await row.post(applied)).status, 303);
+    assert.equal((await row.post(applied)).status, 303);
+    if (i < 2 || i >= 4) {
+      const interview = change("Interview", 2, { date: "2026-08-11" });
+      assert.equal((await row.post(interview)).status, 303);
+      assert.equal((await row.post(interview)).status, 303);
+      assert.equal((await row.post(change(i === 0 ? "Rejected" : "Offer", 3))).status, 303);
+    }
+    rows.push(row);
+  }
+  const url = await period(f, a, "2026-08-04", "2026-08-07");
+  const report = await readPage(f.request, a, url);
+  assert.match(report, /Data through 2026-08-15 09:00:00.000 UTC/);
+  assert.match(report, /aria-label="Interview · 2 of 4 · 50%"/);
+  assert.match(report, /aria-label="Offer · 1 of 4 · 25%"/);
+  assert.match(report, /<td>2 \/ 4<\/td><td>50%<\/td>/);
+  assert.match(report, /<td>1 \/ 4<\/td><td>25%<\/td>/);
+  assert.match(report, /Example &amp; role 0/);
+  assert.doesNotMatch(report, /Example &amp; role [45]/);
+  // The selected week precedes all log timestamps. These are only the
+  // denominator and numerator lists, independent of the chronology.
+  assert.deepEqual(rows.map(r => report.split(r.path + "#timeline").length - 1), [2, 3, 1, 1, 0, 0]);
+  assert.match(report, /No changes recorded this week/);
+  const current = await readPage(f.request, a, progressPath);
+  assert.match(current, /No applications in this period/);
+  assert.match(current, /Rejected · 2026-08-15/);
+  assert.doesNotMatch(current.split("<main>")[1], /0%|role="img"|<table>/);
+  const zero = await readPage(f.request, a, await period(f, a, "2026-08-06", "2026-08-07"));
+  assert.match(zero, /Interview · 0 of 2 · 0%/);
+  assert.match(zero, /Offer · 0 of 2 · 0%/);
+  assert.doesNotMatch(zero, /No applications in this period/);
+  const b = await f.login("student-b");
+  assert.equal((await f.request(b, url)).status, 404);
+  assert.equal((await f.request(await f.login(), url)).status, 404);
+  assert.equal((await f.request(b, rows[0].path)).status, 404);
+  assert.doesNotMatch(await readPage(f.request, b, progressPath), /Example &amp; role|role="img"/);
+});
+
+test("P29 corrections, voids, same-day stages and an intentional retry use effective attempts", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const row = await track(f, a);
+  const current = () => readPage(f.request, a, progressPath);
+  const reason = "Private adjustment reason";
+  async function step(body) {
+    assert.equal((await row.post(body)).status, 303);
+  }
+  await step(change("record-applied", 1, { version: "", date: "2026-08-01" }));
+  assert.match(await current(), /No applications in this period/);
+  await step(change("correct", 2, { version: "", reason, target: 2 }));
+  await step(change("Interview", 3));
+  const interview = await current();
+  assert.match(interview, /Interview · 1 of 1 · 100%/);
+  assert.match(interview, /Corrected entry 2 · Applied/);
+  assert.match(interview, /Applied · 2026-08-01 · Superseded/);
+  assert.doesNotMatch(interview, /Private adjustment reason/);
+  await step(change("undo", 4, { reason, target: 4 }));
+  assert.match(await current(), /Interview · 0 of 1 · 0%/);
+  await step(change("undo", 5, { reason, target: 3 }));
+  assert.match(await current(), /No applications in this period/);
+  await step(change("record-applied", 6, { version: "" }));
+  await step(change("Rejected", 7));
+  const retry = await f.request(a, tracking("demo-01"), change("retry", 8, { previous: row.id }));
+  assert.equal(retry.status, 303);
+  const path = retry.headers.get("location");
+  assert.equal((await f.request(a, path, change("record-applied", 1, { version: "" }))).status, 303);
+  assert.equal((await f.request(a, path, change("Offer", 2))).status, 303);
+  const final = await current();
+  assert.match(final, /Interview · 0 of 2 · 0%/);
+  assert.match(final, /Offer · 1 of 2 · 50%/);
+  assert.match(final, /Reversed entry 3 · Back to Saved/);
+  assert.doesNotMatch(final, /Private adjustment reason/);
+});
+
+test("P29 P22 receipt, P28 mock, P20 notes, bookmarks and preparation stay outside the cohort", async t => {
+  const f = await readyPractice(t);
+  const { a } = f;
+  assert.equal((await f.confirm(await f.review())).status, 303);
+  assert.deepEqual(f.counts(), [1, 1, 1]);
+  const receipt = f.store.previews.events("student-a")[0].receipt;
+  const { id } = await f.submit(a, { ...sample, deadline: "2026-08-15" });
+  for (const job of [id, "demo-01"]) {
+    assert.equal((await f.request(a, discover + "/" + job + "/saved", { action: "save" })).status, 303);
+  }
+  const row = await track(f, a, id);
+  assert.equal((await row.post(change("Preparing", 1, { version: f.version }))).status, 303);
+  const details = formNotes(row.id, { revision: 2, interviewDate: "2026-08-15", interviewTime: "08:00",
+    notes: "Private detail", offer: "Private proposal" });
+  assert.equal((await f.request(a, row.path + "/notes", details)).status, 303);
+  const setup = "/interviews/new/" + id;
+  const hidden = html => Object.fromEntries([...html.matchAll(/type="hidden" name="(\w+)" value="([a-f0-9-]+)"/g)]
+    .map(m => [m[1], m[2]]));
+  const mock = await f.request(a, setup, { ...hidden(await readPage(f.request, a, setup)), track: "build" });
+  assert.equal(mock.status, 303);
+  const path = mock.headers.get("location");
+  const answer = { ...hidden(await readPage(f.request, a, path)), action: "answer", answer: "Private mock answer" };
+  assert.equal((await f.request(a, path, answer)).status, 303);
+  const first = await readPage(f.request, a, progressPath);
+  assert.match(first, /No applications in this period/);
+  assert.match(first, /Preparing · 2026-08-15/);
+  assert.ok(!first.includes(receipt));
+  const deadlines = first.split('id="deadlines"')[1].split("</section>")[0];
+  assert.equal(deadlines.split("Java trainee").length - 1, 1);
+  assert.equal(deadlines.split("Java graduate engineer").length - 1, 1);
+  assert.equal((await row.post(change("record-applied", 2, { version: "" }))).status, 303);
+  const final = await readPage(f.request, a, progressPath);
+  assert.match(final, /Interview · 0 of 1 · 0%/);
+  assert.match(final, /Offer · 0 of 1 · 0%/);
+  for (const html of [first, final]) assert.doesNotMatch(html, /Private detail|Private proposal|Private mock answer/);
+});
+
+test("P29 date forms validate the session, body limits, origin and calendar without leaking filters", async t => {
+  const f = await fixture(t);
+  const a = await f.login();
+  const dates = { from: "2026-08-01", to: "2026-08-15" };
+  const send = (body, origin) => f.request(a, progressPath, body, origin);
+  for (const invalid of [{ from: "" }, { from: "2026-02-29" }, { to: "2026-08-16" }, { to: "2026-07-31" }]) {
+    assert.equal((await send({ ...dates, ...invalid })).status, 422);
+  }
+  assert.equal((await send({ ...dates, owner: "student-b" })).status, 413);
+  assert.equal((await send({ from: "x".repeat(1200), to: dates.to })).status, 413);
+  assert.equal((await send(dates, "https://example.invalid")).status, 403);
+  assert.equal((await f.request(a, progressPath + "?owner=student-b")).status, 400);
+  assert.equal((await f.request(a, progressPath + "?from=2026-08-01")).status, 400);
+  const url = await period(f, a, dates.from, dates.to);
+  f.advance(31);
+  assert.equal((await f.request(a, url)).status, 303);
+  assert.equal((await send(dates)).status, 401);
+  for (const [mode, flag] of [["production", "1"], ["test", "1"], ["development", "0"]]) {
+    const off = await fixture(t, mode, flag);
+    assert.equal((await off.request(null, progressPath)).status, 404);
+    assert.equal((await off.request(null, progressPath, dates)).status, 404);
+  }
+});

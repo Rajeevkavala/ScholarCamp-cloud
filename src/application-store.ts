@@ -9,6 +9,7 @@ type Result = { id: string } | { error: 404 | 409 | 422; message: string };
 export interface ApplicationStore {
   list(owner: string, job?: string): Row[];
   read(owner: string, id: string): Attempt | undefined;
+  histories(owner: string): Attempt[];
   notes(owner: string, id?: string): Map<string, Note>;
   updateNotes(owner: string, id: string, input: Update): Result;
   write(owner: string, destination: Destination, input: Command): Result;
@@ -150,6 +151,13 @@ export function localApplications(run: <T>(fn: (db: DatabaseSync) => T) => T, no
     list: (owner, job) => transaction(false, db => db.prepare(`SELECT * FROM applications WHERE owner = ?
       AND (? IS NULL OR job_id = ?) ORDER BY rowid DESC`).all(owner, job ?? null, job ?? null).map(decode)),
     read: (owner, id) => transaction(false, db => read(db, owner, id)),
+    // Read the owner's tracker histories in one snapshot. Exclude notes,
+    // correction reasons and all practice tables from the progress report.
+    histories: owner => transaction(false, db => db.prepare(`SELECT a.*,
+      (SELECT json_group_array(json_remove(e.event, '$.reason') ORDER BY e.revision)
+       FROM application_events e WHERE e.owner=a.owner AND e.application=a.id) AS events
+      FROM applications a WHERE a.owner=? ORDER BY a.rowid DESC`).all(owner)
+      .map(row => ({ ...decode(row), events: JSON.parse(String(row.events)) }))),
     notes: (owner, id) => transaction(false, db => {
       const rows = db.prepare(`SELECT application, edit, data FROM application_notes
         WHERE owner = ? AND (? IS NULL OR application = ?)`).all(owner, id ?? null, id ?? null);

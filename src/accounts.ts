@@ -19,6 +19,7 @@ import type { DraftAdapter } from "./drafting.ts";
 import type { SocialStore } from "./social-store.ts";
 import { socialRoutes } from "./social-routes.ts";
 import { networkRoutes } from "./network-routes.ts";
+import { progressRoutes } from "./progress-routes.ts";
 import { interviewRoutes } from "./interview-routes.ts";
 import { studyRoutes } from "./study-routes.ts";
 import { placementRoutes } from "./placement-routes.ts";
@@ -50,6 +51,7 @@ export function demoAccounts(now: () => number, profiles: ProfileStore, resumes:
     next();
   });
   router.use(auth.middleware);
+  router.use("/progress", auth.requireOwner, progressRoutes(jobs, study, now));
   router.use("/interviews", auth.requireOwner, interviewRoutes(jobs, profiles, now, testInterview));
   router.use("/placement", auth.requireOwner, placementRoutes(study.placement, now));
   router.use("/study", auth.requireOwner, studyRoutes(study, profiles, now));
