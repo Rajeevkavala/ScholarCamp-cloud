@@ -116,6 +116,7 @@ export function accountPage(student: { label: string; record: string; read: bool
       <a href="/interviews">Mock interviews</a>
       <a href="/progress">Weekly progress</a>
       <a href="/offers">Compare offers</a>
+      <a href="/scholarships">Scholarships and fellowships</a>
     </nav>
     <section class="note"><div><h2>Your welcome note</h2>
       <p>Status <strong>${student.read ? "Read" : "Unread"}</strong></p>

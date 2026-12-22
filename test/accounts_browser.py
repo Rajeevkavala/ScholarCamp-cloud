@@ -41,7 +41,7 @@ def journey(page, base):
                      "View assessments", "View submissions", "View deadlines", "Upload or download a résumé",
                      "Import a job", "Find opportunities", "Application tracker", "Social profile audit",
                      "Networking drafts", "Weekly study plan", "Placement practice", "Mock interviews", "Weekly progress",
-                     "Compare offers"):
+                     "Compare offers", "Scholarships and fellowships"):
             tab("link", name)
         tab("button", action)
 

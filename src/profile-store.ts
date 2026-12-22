@@ -17,7 +17,9 @@ export function localProfiles(directory = ".scholarcamp-demo"): ProfileStore {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(join(directory, "profiles.sqlite"));
     try {
-      db.exec(`CREATE TABLE IF NOT EXISTS manual_profiles (
+      // Allow brief locks from job transactions that attach the profile database.
+      db.exec(`PRAGMA busy_timeout = 1000;
+        CREATE TABLE IF NOT EXISTS manual_profiles (
         owner TEXT NOT NULL, revision INTEGER NOT NULL, raw TEXT NOT NULL,
         confirmed INTEGER NOT NULL, PRIMARY KEY (owner, revision)
       ) STRICT`);
