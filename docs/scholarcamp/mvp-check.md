@@ -20,7 +20,7 @@ The run used Node 24.22.3, SQLite 3.54.1, npm 11.19.1, TypeScript 6.0.3, Git 2.5
 
 ## Clean setup and executable package
 
-[The runner](../../test/verify_mvp.py) checks out the index into an empty temporary directory with `git checkout-index --all` and a fresh prefix. It verifies there is no existing `node_modules`. It creates a disposable virtual environment with `python3 -m venv --system-site-packages` and prepends its bin directory to PATH for the app, worker and tests. It executes these checks in the clean copy.
+[The runner](../../scripts/verify_mvp.py) checks out the index into an empty temporary directory with `git checkout-index --all` and a fresh prefix. It verifies there is no existing `node_modules`. It creates a disposable virtual environment with `python3 -m venv --system-site-packages` and prepends its bin directory to PATH for the app, worker and tests. It executes these checks in the clean copy.
 
 ```sh
 python3 -IBm pip --isolated install --no-index --no-cache-dir --disable-pip-version-check -q -r requirements-mvp.txt
@@ -40,7 +40,7 @@ npm ci --offline --ignore-scripts --no-audit --no-fund --no-update-notifier --lo
 tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner -cf ../app.tar package.json package-lock.json src node_modules
 ```
 
-The two archives matched byte for byte. Each measured **3,573,760 bytes** with SHA-256 `87fa4124af78221ab997d99a4ddd7eda333364092c64ad80005c104ce8cf21ca` on the tested host. The runner extracts one into a separate empty directory and runs [the browser fixture](../../test/mvp_browser.py) from the clean checkout with the unpacked app as its working directory. Each server starts with `node src/server.ts`, development mode, demo accounts enabled, an isolated data directory and a random loopback port. The browser loads the welcome HTML and checks the authenticated dashboard and search JavaScript responses. The worker validates and reads the uploaded files. The test checks `/health` for HTTP 200 and the expected JSON and a missing route for HTTP 404.
+The two archives matched byte for byte. Each measured **3,573,760 bytes** with SHA-256 `87fa4124af78221ab997d99a4ddd7eda333364092c64ad80005c104ce8cf21ca` on the tested host. The runner extracts one into a separate empty directory and runs [the browser fixture](../../tests/browser/mvp_browser.py) from the clean checkout with the unpacked app as its working directory. Each server starts with `node src/server.ts`, development mode, demo accounts enabled, an isolated data directory and a random loopback port. The browser loads the welcome HTML and checks the authenticated dashboard and search JavaScript responses. The worker validates and reads the uploaded files. The test checks `/health` for HTTP 200 and the expected JSON and a missing route for HTTP 404.
 
 The archive relies on the host Node and Python runtime, including pypdf. It contains no Git metadata, student data or test drivers. Both archives, unpacked code, disposable environment and synthetic data are temporary. The digest is a repeatability observation for this toolchain. The gate compares fresh outputs every run.
 

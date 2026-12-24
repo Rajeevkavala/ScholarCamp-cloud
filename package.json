@@ -6,13 +6,23 @@
     "node": ">=24.2"
   },
   "scripts": {
-    "start": "node src/server.ts",
+    "start": "node src/app/server.ts",
+    "dev": "node --watch src/app/server.ts",
+    "demo": "node scripts/demo.mjs",
     "check": "tsc --noEmit",
-    "test": "node --test"
+    "typecheck": "npm run check && tsc --ignoreConfig --strict --allowJs --checkJs --noEmit --target ES2024 --module NodeNext --lib ES2024,DOM src/modules/interviews/voice.js src/modules/interviews/voice-session.js && tsc --ignoreConfig --strict --noEmit --target ES2024 --module NodeNext --erasableSyntaxOnly --allowImportingTsExtensions --types node tests/unit/form-evaluation.test.ts",
+    "test": "node scripts/test.mjs all",
+    "test:unit": "node scripts/test.mjs unit",
+    "test:integration": "node scripts/test.mjs integration",
+    "test:browser": "node scripts/test.mjs browser",
+    "test:accessibility": "node scripts/test.mjs accessibility",
+    "verify": "node scripts/test.mjs verify",
+    "build": "node scripts/test.mjs build"
   },
   "dependencies": {
     "express": "5.3.0",
-    "express-session": "1.19.0"
+    "express-session": "1.19.0",
+    "koffi": "3.5.1"
   },
   "devDependencies": {
     "@types/express": "5.0.6",

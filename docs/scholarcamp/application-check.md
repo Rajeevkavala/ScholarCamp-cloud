@@ -10,7 +10,7 @@ Use the [offline prerequisites](mvp-check.md) from the repository root, includin
 python3 -B test/assisted_browser.py
 ```
 
-The [runner](../../test/assisted_browser.py) needs no URL, login, personal documents, secrets or running service. It starts Node on an ephemeral loopback port and generates an original PDF in memory. Never use real data. Each width has its own temporary directory. Each run signs in two synthetic accounts in separate browser contexts, restarts Node using that run’s files, checks the result in a fresh session and removes its temporary files. The fixture deadline is three UTC days ahead.
+The [runner](../../tests/browser/assisted_browser.py) needs no URL, login, personal documents, secrets or running service. It starts Node on an ephemeral loopback port and generates an original PDF in memory. Never use real data. Each width has its own temporary directory. Each run signs in two synthetic accounts in separate browser contexts, restarts Node using that run’s files, checks the result in a fresh session and removes its temporary files. The fixture deadline is three UTC days ahead.
 
 ## Observed results
 

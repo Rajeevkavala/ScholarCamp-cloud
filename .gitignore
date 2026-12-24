@@ -1,3 +1,15 @@
 node_modules/
 .scholarcamp-demo/
 __pycache__/
+.venv/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.log
+dist/
+.wheels/
+output/
+*.pdf
+*.docx

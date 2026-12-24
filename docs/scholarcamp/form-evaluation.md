@@ -4,7 +4,7 @@
 
 ## What was evaluated
 
-The [test harness](../../test/form-evaluation.test.ts) calls the existing [P21 mapper](../../src/preview.ts) with one in-memory, fictional confirmed profile and a fixed synthetic job. It binds values only for known combinations of stable control ID, exact label and type. That binding check belongs to the experiment. The app's production and demo routes are unchanged.
+The [test harness](../../tests/unit/form-evaluation.test.ts) calls the existing [P21 mapper](../../src/modules/application-practice/preview.ts) with one in-memory, fictional confirmed profile and a fixed synthetic job. It binds values only for known combinations of stable control ID, exact label and type. That binding check belongs to the experiment. The app's production and demo routes are unchanged.
 
 Three static layouts use the same evidence. The original follows P21 field order. The reordered version puts group first and name last. The ambiguous version changes just **Graduation year** to **Year**, keeping the number control and the same ID. A confirmed 2027 alone cannot resolve the label.
 
@@ -59,7 +59,7 @@ Wall timing uses `process.hrtime.bigint()` and CPU timing uses `process.cpuUsage
 
 ## Isolation evidence
 
-The [headless Chromium check](../../test/form_evaluation_browser.py) served only three in-memory documents on an ephemeral IPv4 loopback port. Each layout was viewed in a fresh context at 1280×800 and 360×800. All six contexts closed. The browser and server agreed on exactly six bodyless local GETs and no other requests. The harness observed zero off-list requests, redirect hops, external actions, socket attempts, popups, dialogs, downloads or page errors on the passing run.
+The [headless Chromium check](../../tests/browser/form_evaluation_browser.py) served only three in-memory documents on an ephemeral IPv4 loopback port. Each layout was viewed in a fresh context at 1280×800 and 360×800. All six contexts closed. The browser and server agreed on exactly six bodyless local GETs and no other requests. The harness observed zero off-list requests, redirect hops, external actions, socket attempts, popups, dialogs, downloads or page errors on the passing run.
 
 - JavaScript and service workers were disabled. The server exposes only GET and each context permits only its exact top-level document. CSP blocks resources and form actions. The documents contain four read-only inputs and two disabled selectors with single empty options. There are no forms, submission handlers, files, links, scripts, frames or action targets. Tab and Enter left the URL and markup unchanged.
 - Cookie jars were empty before and after each view. Requests with cookie, authorization, body, upgrade or referrer headers fail the fixture checks. Responses set no cookie. There was no account sign-in, application database or document in this experiment. The mapper returned a null document reference and empty group. No cookie or document was copied.
